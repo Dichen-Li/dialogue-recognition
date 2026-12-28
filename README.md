@@ -77,3 +77,7 @@ TRANSCRIBER_JOBS="$PWD/build/jobs" build/python/bin/python3 -B -m app.server
 | [speakrs models](https://huggingface.co/avencera/speakrs-models), from pyannote | Telling speakers apart | CC BY 4.0 |
 
 Overlapping speech, distant microphones and noise cause more errors. Check important passages against the recording.
+
+## License
+
+The code is under the [MIT License](LICENSE). The models and packages keep their own licenses.
