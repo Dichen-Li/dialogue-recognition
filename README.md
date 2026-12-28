@@ -38,8 +38,35 @@ The installed app does not use the cloned folder, but it does need FFmpeg to sta
 | App, with Python and all packages | `/Applications/Dialogue Recognition.app` |
 | Recordings, transcripts and models | `~/Library/Application Support/Dialogue Recognition` |
 
-To update, run `git pull && ./install.sh`. Recordings and models are kept. To uninstall, delete both items in the table;
-the second one contains your recordings.
+To update, run `git pull && ./install.sh`. Recordings and models are kept. To uninstall, delete both items in the table and
+`/opt/homebrew/bin/dialogue`; the second item contains your recordings.
+
+## Command line
+
+`install.sh` also adds the `dialogue` command. It transcribes recordings and saves each one as an MP4 with
+subtitles next to the original, which is never changed.
+
+```bash
+dialogue meeting.m4a
+dialogue ~/Recordings
+dialogue meeting.m4a --format mp4,srt,docx --output ~/Desktop --words "MLX, Qwen"
+```
+
+A folder means every recording directly inside it. Results that already exist are kept unless you add `--overwrite`.
+The recordings also appear in the app. After naming the speakers there, run the same command with `--overwrite`
+to save the files again with the names; nothing is transcribed twice. It works whether or not the app is open.
+`dialogue --help` lists the options.
+
+| Option | Meaning |
+|---|---|
+| `--format mp4,srt,docx,txt,md,html` | One or more output formats; `mp4` if left out |
+| `--output FOLDER` | Where to save; next to the recording if left out |
+| `--words "A, B"` | Names and terms that help recognition |
+| `--overwrite` | Replace results that already exist |
+| `--no-progress` | Print results only, without the progress bar |
+| `--open` | Also open the app to show the recording |
+
+Several commands can run at once in different windows. They share one queue, so recordings are transcribed one at a time.
 
 ## Change the code
 
@@ -63,6 +90,7 @@ TRANSCRIBER_JOBS="$PWD/build/jobs" build/python/bin/python3 -B -m app.server
 |---|---|
 | `app/engine.py` | Transcription and speaker recognition |
 | `app/server.py`, `importer.py`, `export.py`, `media.py` | Local server, import and export |
+| `app/cli.py` | The `dialogue` command |
 | `app/static/` | The interface |
 | `macapp/` | Mac window, icon and app details |
 | `tests/` | Tests, run by every install |

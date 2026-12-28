@@ -18,7 +18,7 @@ from urllib.parse import quote
 from docx import Document
 from docx.oxml.ns import qn
 
-from app import engine, export, importer, media, server
+from app import cli, engine, export, importer, media, server
 
 
 FAKE = r"""
@@ -388,6 +388,55 @@ class Web(unittest.TestCase):
         with (self.root.parent/"plain.m4a").open("ab") as f:
             f.write((2**31).to_bytes(4) + media.BOX)
         self.assertIsNone(importer.embedded(self.root.parent/"plain.m4a"))
+
+    def test_command_line(self):
+        if not self.thread:
+            self.skipTest("needs a loopback server")
+        folder = self.root.parent / "in"
+        folder.mkdir()
+        for name in ("one.m4a","two words.wav"):
+            self.media("in/" + name)
+        (folder/"bad.mp3").write_bytes(b"not audio")
+        (folder/"notes.txt").write_text("x")
+        client, said = cli.Client(self.port), []
+        files = cli.collect([folder,folder/"one.m4a"])
+        self.assertEqual([f.name for f in files],["bad.mp3","one.m4a","two words.wav"])
+        go = lambda files, **k: cli.run(client,files,["mp4","srt"],jobs=self.root,say=said.append,**k)
+        opened = []
+        self.assertEqual(go(files[1:],started=lambda: opened.append(1)),0)
+        self.assertEqual(opened,[1])   # The window opens once per command, not per recording.
+        self.assertEqual(sorted(p.name for p in folder.iterdir()),
+                         ["bad.mp3","notes.txt","one.m4a","one.mp4","one.srt","two words.mp4","two words.srt","two words.wav"])
+        self.assertEqual(len(importer.embedded(folder/"one.mp4")[0]["segments"]),4)
+        # Our own exports are not picked up from a folder, and existing results are kept.
+        self.assertEqual(cli.collect([folder]),files)
+        (folder/"one.srt").write_text("mine")
+        self.assertEqual(go(files[1:2]),0)
+        self.assertEqual((folder/"one.srt").read_text(),"mine")
+        # Names given in the app reach the files without transcribing again.
+        job = next(j for j in self.get(API) if j["title"] == "one")
+        self.request("PUT",API + "/" + job["id"] + "/edits",json.dumps({"names":{"S1":"小李"}}).encode(),AUTH)
+        orders = (self.root/"order").read_text()
+        self.assertEqual(go(files[1:2],overwrite=True),0)
+        self.assertIn("小李",(folder/"one.srt").read_text())
+        self.assertEqual((self.root/"order").read_text(),orders)
+        # A failing file is reported and the next one still runs.
+        out = self.root.parent / "out"
+        out.mkdir()
+        self.assertEqual(go(files,folder=out),1)
+        self.assertEqual(len(list(out.glob("*.mp4"))),2)
+        self.assertFalse(list(out.glob(".*")))
+        self.assertEqual(cli.target(folder/"v.mp4",None,"mp4").name,"v subtitled.mp4")
+        with self.assertRaises(cli.Failure):
+            cli.collect([folder/"missing.m4a"])
+
+    def test_progress_bar(self):
+        self.assertEqual(cli.bar(50,"Transcribing",240),"  " + "█"*15 + "░"*15 + "  50%  Transcribing, 4 min left")
+        self.assertIn("30 s left",cli.bar(90,"Transcribing",30))
+        self.assertTrue(cli.bar(None,"Waiting").startswith("  ░"))
+        self.assertTrue(cli.bar(140,"Done").startswith("  " + "█"*30 + " 100%"))
+        for columns in (20,40,80,200):
+            self.assertLess(len(cli.bar(33,"Transcribing part 10 of 61",3600,columns)),max(21,columns))
 
     def test_import_subtitles(self):
         srt = "\ufeff1\r\n00:00:01,000 --> 00:00:02,000\r\n小李：你好\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,500\r\n小李：world\r\n\r\n3\r\n00:00:04,000 --> 00:00:05,000\r\nAnn: 时间 10:30\r\n"

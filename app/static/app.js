@@ -51,7 +51,7 @@ $('error').lastElementChild.onclick = () => $('error').hidden = true;
 // Where each recording was left, so hours of audio need not be found again.
 function remembered(id) { return Number(localStorage.getItem('at-' + id)) || 0; }
 
-let timer, listRequest = 0;
+let timer, listRequest = 0, listed = '';
 const labels = {queued:'Waiting', running:'Transcribing', done:'Done', canceled:'Canceled',
   error:'Failed', interrupted:'Interrupted'};
 function meter(percent) {
@@ -119,6 +119,11 @@ async function refresh() {
   try {
     const jobs = await api('');
     if (request !== listRequest || $('home').hidden) return;
+    // Keep looking even when nothing is running: the command line adds recordings too.
+    timer = setTimeout(refresh,jobs.some(job => ['queued','running'].includes(job.progress.state)) ? 1500 : 4000);
+    const state = JSON.stringify(jobs);
+    if (state === listed && $('jobs').children.length === jobs.length) return;
+    listed = state;
     $('total').textContent = jobs.length || '';
     $('drop').hidden = jobs.length > 0;
     $('hint').hidden = !jobs.length;
@@ -130,8 +135,6 @@ async function refresh() {
       const buttons = Array.from(previous?.querySelectorAll('button') || []);
       (buttons.find(b => b.title === focused.title) || buttons[0])?.focus({preventScroll:true});
     }
-    if (jobs.some(job => ['queued','running'].includes(job.progress.state)))
-      timer = setTimeout(refresh,1500);
   } catch (err) { fail('Could not load the recordings. Reload the page, or reopen the app.'); }
 }
 

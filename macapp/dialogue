@@ -1,0 +1,6 @@
+#!/bin/zsh
+# The "dialogue" command. install.sh puts it in the app and links to it.
+here=${0:A:h}
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" PYTHONPATH=$here PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+unset PYTHONHOME
+exec "$here/python/bin/python3" -P -m app.cli "$@"

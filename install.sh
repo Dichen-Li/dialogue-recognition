@@ -53,6 +53,7 @@ iconutil -c icns -o $app/Contents/Resources/AppIcon.icns build/icon.iconset
 cp macapp/Info.plist $app/Contents/Info.plist
 cp -Rc build/python $app/Contents/Resources/python 2>/dev/null || cp -R build/python/ $app/Contents/Resources/python
 rsync -a --exclude __pycache__ app $app/Contents/Resources/
+cp macapp/dialogue $app/Contents/Resources/dialogue
 $python -m compileall -q --invalidation-mode unchecked-hash $app/Contents/Resources/app
 codesign --force --sign - $app
 codesign --verify --strict $app
@@ -65,4 +66,10 @@ done
 rm -rf "$place/.$name.new"; ditto $app "$place/.$name.new"
 rm -rf "$place/$name.app"; mv "$place/.$name.new" "$place/$name.app"
 rm -rf $app   # One copy only, so Spotlight and Finder never open the wrong one.
+# The "dialogue" command, in Homebrew's folder because it is already on the PATH.
+link=${commands[brew]:-/opt/homebrew/bin/brew}; link=${link:h}/dialogue
+if [[ -w ${link:h} && ( ! -e $link || -L $link && $(readlink $link) == *"/$name.app/"* ) ]]; then
+  ln -sfh "$place/$name.app/Contents/Resources/dialogue" $link
+  say "The command line tool is ready: dialogue --help"
+fi
 say "Installed. Open $name from Applications, Spotlight or Launchpad."

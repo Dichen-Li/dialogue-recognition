@@ -130,6 +130,7 @@ class Jobs:
         self.active = self.child = None
         self.uploads = set()
         self.stopping = False
+        self.calls, self.last_call = 0, time.monotonic()
         with self.lock:
             for job in sorted(self.directories(), key=self.order):
                 if progress(job)["state"] in ("queued", "running", "interrupted"):
@@ -603,6 +604,17 @@ class Handler(BaseHTTPRequestHandler):
         self.json(dict(meta=meta, progress=status, result=result))
 
     def dispatch(self):
+        jobs = self.server.jobs
+        with jobs.lock:
+            jobs.calls += 1
+        try:
+            self.answer()
+        finally:
+            with jobs.lock:
+                jobs.calls -= 1
+                jobs.last_call = time.monotonic()
+
+    def answer(self):
         try:
             self.route()
         except Problem as exc:
@@ -635,7 +647,7 @@ class Server(ThreadingHTTPServer):
 
 
 def ours(port):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=.6)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
         conn.request("GET", "/api/ping", headers={"Host": f"127.0.0.1:{port}"})
         response = conn.getresponse()
@@ -651,6 +663,7 @@ def main():
     parser.add_argument("--port", type=int, default=8756)
     parser.add_argument("--no-open", action="store_true")
     parser.add_argument("--with-parent", action="store_true", help="exit when the launching process does")
+    parser.add_argument("--until-idle", type=float, metavar="SECONDS", help="exit when nobody has asked for anything this long")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1 to 65535")
@@ -687,6 +700,13 @@ def main():
                     server.shutdown()
 
                 threading.Thread(target=watch, daemon=True).start()
+            if args.until_idle:
+                def rest(jobs=server.jobs):
+                    while jobs.calls or time.monotonic() - jobs.last_call < args.until_idle:
+                        time.sleep(.5)
+                    server.shutdown()
+
+                threading.Thread(target=rest, daemon=True).start()
             if not args.no_open:
                 threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
             server.serve_forever(poll_interval=.2)

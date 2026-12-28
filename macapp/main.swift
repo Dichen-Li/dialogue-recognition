@@ -97,7 +97,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard self.server === process else { return }
                 self.server = nil
-                if !self.quitting && (self.base == nil || process.terminationStatus != 0) { self.failed() }
+                if !self.quitting && (self.base == nil || process.terminationStatus != 0) { return self.failed() }
+                self.keepAlive()
             }
         }
         do {
@@ -112,6 +113,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             guard self.server === process && self.base == nil else { return }
             self.note.stringValue = "Starting… The first launch takes a little longer."
         }
+    }
+
+    /// A command line run owns the server here. Regular calls keep it running; if it ends anyway, start our own.
+    func keepAlive() {
+        guard server == nil, !quitting, let base else { return }
+        URLSession.shared.dataTask(with: URLRequest(url: base.appendingPathComponent("api/ping"), timeoutInterval: 5)) { _, response, _ in
+            DispatchQueue.main.async {
+                guard self.server == nil, !self.quitting else { return }
+                if response == nil { return self.start() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.keepAlive() }
+            }
+        }.resume()
     }
 
     func failed() {
