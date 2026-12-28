@@ -25,3 +25,8 @@ build/
 *.[sS][rR][tT]
 *.[vV][tT][tT]
 *.docx
+*.html
+!app/static/*.html
+*.txt
+!requirements.txt
+!models.txt
