@@ -1,0 +1,695 @@
+"""Loopback-only recording upload, transcription queue and transcript reader."""
+
+import argparse
+from collections import deque
+from datetime import datetime
+import errno
+import fcntl
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+from pathlib import Path
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import parse_qs, quote, unquote
+import webbrowser
+
+from . import engine, export, importer, media
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "app" / "static"
+FILES = {"/": ("index.html", "text/html"), "/static/app.js": ("app.js", "text/javascript"),
+         "/static/style.css": ("style.css", "text/css")}
+JOB_ID = r"[0-9]{8}-[0-9]{6}-[a-zA-Z0-9]{4}"
+IDENTITY = {"app": "local-recording-transcriber", "version": 2}
+BLOCK = 256 * 1024
+LOG = logging.getLogger("transcriber")
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def read(path, default=None):
+    try:
+        with path.open(encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8",
+                                     delete=False) as f:
+        try:
+            json.dump(data, f, ensure_ascii=False, allow_nan=False)
+            f.flush()
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def signature(path):
+    try:
+        stat = path.stat()
+        return [stat.st_ino, stat.st_mtime_ns]
+    except FileNotFoundError:
+        return None
+
+
+def state(progress, status, message):
+    return dict(progress, state=status, message=message, eta_seconds=None, error=None)
+
+
+def progress(job):
+    control = read(job / "control.json", {})
+    path = job / "progress.json"
+    current = signature(path)
+    raw = read(path, {"percent": 0})
+    status = control.get("state")
+    if status == "canceled":
+        return state(raw, status, "Canceled")
+    if status == "queued":
+        return state(raw, status, "Waiting")
+    if status == "interrupted":
+        return state(raw, status, "Interrupted")
+    if status == "running" and control.get("before") == current:
+        return state(raw, status, "Starting")
+    if raw.get("state") in ("done", "error"):
+        return raw
+    if status == "running" and raw.get("state") == "running":
+        return raw
+    return state(raw, "interrupted", "Interrupted")
+
+
+def terminate(child):
+    def send(sig):
+        try:
+            os.killpg(child.pid, sig)
+        except PermissionError:
+            # A sandbox may permit signalling our child but not a whole group.
+            child.send_signal(sig)
+
+    if child.poll() is None:
+        try:
+            send(signal.SIGTERM)
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            send(signal.SIGKILL)
+            child.wait()
+        except ProcessLookupError:
+            child.wait()
+
+
+class Jobs:
+    """One worker owns the subprocess. The condition also serializes job mutations."""
+
+    def __init__(self, root, command, trash):
+        self.root = root.resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.trash = trash
+        self.command = command or [sys.executable, "-m", "app.engine"]
+        self.imports, self.cache, self.packages = {}, {}, {}
+        self.lock = threading.Condition()
+        self.pending = deque()
+        self.active = self.child = None
+        self.uploads = set()
+        self.stopping = False
+        with self.lock:
+            for job in sorted(self.directories(), key=self.order):
+                if progress(job)["state"] in ("queued", "running", "interrupted"):
+                    self.enqueue(job, self.order(job))
+        self.worker = threading.Thread(target=self.run, name="transcriber", daemon=True)
+        self.worker.start()
+
+    def directories(self):
+        return [d for d in self.root.iterdir() if re.fullmatch(JOB_ID, d.name)
+                and not d.is_symlink() and (d / "meta.json").is_file()]
+
+    @staticmethod
+    def order(job):
+        return read(job / "control.json", {}).get("order", (job / "meta.json").stat().st_mtime_ns)
+
+    def enqueue(self, job, order=None):
+        if job in self.pending or job == self.active or self.stopping:
+            raise Problem(409, "This recording is already being processed")
+        atomic(job / "control.json", {"state": "queued", "order": order or time.time_ns()})
+        self.pending.append(job)
+        self.lock.notify()
+
+    def transcript(self, job):
+        """Prepared result, cached until the result or an edit changes. Call with the lock held."""
+        key = [signature(job / "result.json"), signature(job / "edits.json")]
+        if key[0] is None:
+            return None
+        if self.cache.get(job, [None])[0] != key:
+            edits = read(job / "edits.json", {"names": {}, "segments": {}})
+            self.cache[job] = [key, export.prepare(read(job / "result.json"), edits)]
+        return self.cache[job][1]
+
+    def listing(self):
+        items = []
+        for job in self.directories():
+            status, item = progress(job), read(job / "meta.json")
+            if status["state"] == "done" and (result := self.transcript(job)):
+                item.update(duration=result["duration"],
+                            people=list(dict.fromkeys(s["name"] for s in result["speakers"])))
+            items.append(dict(item, progress=status))
+        return sorted(items, key=lambda item: item["created"], reverse=True)
+
+    def search(self, query):
+        with self.lock:
+            found = [(read(job / "meta.json"), self.transcript(job)) for job in self.directories()
+                     if progress(job)["state"] == "done"]
+        pattern = re.compile(re.escape(query), re.I)
+        groups = []
+        for meta, result in sorted((f for f in found if f[1]), key=lambda f: f[0]["created"], reverse=True):
+            names = {s["id"]: s["name"] for s in result["speakers"]}
+            hits, total = [], 0
+            for s in result["segments"]:
+                match = pattern.search(s["text"])
+                if not match:
+                    continue
+                total += 1
+                if len(hits) < 30:
+                    a, b = match.span()
+                    hits.append(dict(id=s["id"], start=s["start"], name=names[s["speaker"]],
+                                     before=("…" if a > 24 else "") + s["text"][max(0, a - 24):a],
+                                     match=match[0], after=s["text"][b:b + 60]))
+            if hits or pattern.search(meta["title"]):
+                groups.append(dict(id=meta["id"], title=meta["title"], total=total, hits=hits))
+        return groups
+
+    def upload(self, stream, size, filename, terms, connection=None, token=None):
+        with self.lock:
+            if self.stopping:
+                raise Problem(503, "The app is closing")
+            if connection:
+                self.uploads.add(connection)
+        try:
+            return self.receive(stream, size, filename, terms, token)
+        finally:
+            with self.lock:
+                self.uploads.discard(connection)
+                self.lock.notify_all()
+
+    def receive(self, stream, size, filename, terms, token):
+        filename = filename.replace("\\", "/").split("/")[-1].strip()
+        if not filename or filename in (".", "..") or len(filename) > 512:
+            raise Problem(400, "A file name is required")
+        suffix = Path(filename).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,16}", suffix):
+            suffix = ".bin"
+        if token is not None and token not in self.imports:
+            raise Problem(400, "Choose the recording and transcript again")
+        temp = Path(tempfile.mkdtemp(dir=self.root, prefix=".upload-"))
+        try:
+            with (temp / ("source" + suffix)).open("wb") as f:
+                while size:
+                    block = stream.read(min(size, BLOCK))
+                    if not block:
+                        raise Problem(400, "The import did not finish")
+                    f.write(block)
+                    size -= len(block)
+            inside = None if token is not None else importer.embedded(temp / ("source" + suffix))
+            with self.lock:
+                if self.stopping:
+                    raise Problem(503, "The app is closing")
+                now = datetime.now().astimezone()
+                while True:
+                    job = self.root / (now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))
+                    if not job.exists():
+                        break
+                meta = dict(id=job.name, filename=filename, title=Path(filename).stem,
+                            created=now.isoformat(timespec="milliseconds"), hotwords=terms)
+                if token is not None or inside:
+                    result, names = inside or self.imports.pop(token)
+                    meta["imported"] = True
+                    atomic(temp / "result.json", result)
+                    atomic(temp / "edits.json", {"names": names, "segments": {}})
+                atomic(temp / "meta.json", meta)
+                temp.rename(job)
+                self.enqueue(job)
+                return meta
+        finally:
+            if temp.exists():
+                shutil.rmtree(temp)
+
+    def package(self, job, meta, result):
+        """Start or follow the making of the subtitled file. Returns whether it is ready."""
+        with self.lock:
+            key = [signature(job / name) for name in ("meta.json", "result.json", "edits.json")]
+            entry = self.packages.get(job)
+            if entry is None or entry["key"] != key:
+                entry = self.packages[job] = dict(key=key, file=None, error=None, ready=threading.Event())
+
+                def make():
+                    try:
+                        entry["file"] = media.package(next(job.glob("source.*")), meta, result, self.root)
+                    except engine.JobError as exc:
+                        entry["error"] = str(exc)
+                    except Exception:
+                        LOG.exception("Could not package %s", job.name)
+                        entry["error"] = "The subtitled file could not be made."
+                    entry["ready"].set()
+
+                threading.Thread(target=make, daemon=True).start()
+        # Answer well before a browser would give up on a silent request.
+        if not entry["ready"].wait(15):
+            return False
+        if entry["error"]:
+            with self.lock:
+                self.packages.pop(job, None)
+            raise Problem(500, entry["error"])
+        return True
+
+    def cancel(self, job):
+        if job in self.pending:
+            self.pending.remove(job)
+        elif job == self.active and self.child:
+            terminate(self.child)
+        else:
+            raise Problem(409, "This recording is not running")
+        atomic(job / "control.json", {"state": "canceled"})
+        self.lock.wait_for(lambda: self.active != job)
+
+    def delete(self, job):
+        if job == self.active or job in self.pending:
+            raise Problem(409, "Cancel the transcription before deleting it")
+        self.trash.mkdir(mode=0o700, exist_ok=True)
+        dest = self.trash / job.name
+        while dest.exists() or dest.is_symlink():
+            dest = self.trash / (job.name + "-" + secrets.token_hex(4))
+        job.rename(dest)
+
+    def stop(self):
+        with self.lock:
+            self.stopping = True
+            for connection in self.uploads:
+                try:
+                    connection.shutdown(socket.SHUT_RD)
+                except OSError:
+                    pass
+            if self.child:
+                terminate(self.child)
+            self.lock.notify_all()
+            self.lock.wait_for(lambda: not self.uploads)
+        self.worker.join()
+
+    def attempt(self, job):
+        # stdout inherits this lock. If only the previous server died, wait for
+        # its engine to finish instead of running two writers on the same job.
+        with (job / "engine.log").open("ab") as log:
+            inherited = False
+            while True:
+                try:
+                    fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    inherited = True
+                    if self.stopping:
+                        return False
+                    time.sleep(.3)
+            with self.lock:
+                if self.stopping:
+                    return False
+                if inherited and read(job / "progress.json", {}).get("state") in ("error", "done"):
+                    (job / "control.json").unlink(missing_ok=True)
+                    return False
+                before = signature(job / "progress.json")
+                atomic(job / "control.json", dict(state="running", before=before, order=self.order(job)))
+                imported = read(job / "meta.json").get("imported")
+                command = [sys.executable, "-m", "app.importer"] if imported else self.command
+                self.child = subprocess.Popen([*command, str(job)], cwd=ROOT, stdout=log,
+                                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                              start_new_session=True)
+            code = self.child.wait()
+            with self.lock:
+                self.child = None
+                status = progress(job)["state"]
+                if status == "canceled":
+                    return False
+                if self.stopping and status != "done":
+                    atomic(job / "control.json", dict(state="interrupted", order=self.order(job)))
+                    return False
+                if status in ("done", "error"):
+                    (job / "control.json").unlink(missing_ok=True)
+                    return False
+                LOG.warning("Engine interrupted %s (exit %s)", job.name, code)
+                return True
+
+    def run(self):
+        while True:
+            with self.lock:
+                self.lock.wait_for(lambda: self.pending or self.stopping)
+                if self.stopping:
+                    return
+                job = self.active = self.pending.popleft()
+            try:
+                for _ in range(2):
+                    if not self.attempt(job):
+                        break
+            except Exception:
+                LOG.exception("Failed to run %s", job.name)
+            finally:
+                with self.lock:
+                    try:
+                        if progress(job)["state"] == "running":
+                            atomic(job / "control.json", {"state": "interrupted"})
+                    except Exception:
+                        LOG.exception("Failed to record interruption %s", job.name)
+                    self.active = None
+                    self.lock.notify_all()
+
+
+def valid_text(value, limit, multiline=False):
+    if (not isinstance(value, str) or len(value) > limit
+            or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value)
+            or (not multiline and re.search(r"[\t\r\n]", value))):
+        raise Problem(400, "The text is too long or has invalid characters")
+    return value.strip()
+
+
+def apply_patch(result, edits, patch):
+    if not isinstance(patch, dict) or patch.keys() - {"names", "segments"}:
+        raise Problem(400, "Invalid edit")
+    names, segments = patch.get("names", {}), patch.get("segments", {})
+    if not isinstance(names, dict) or not isinstance(segments, dict):
+        raise Problem(400, "Invalid edit")
+    speakers = {s["id"] for s in result["speakers"]}
+    for sid, value in names.items():
+        if sid not in speakers:
+            raise Problem(400, "Unknown speaker")
+        edits["names"][sid] = valid_text(value, 120)
+    for key, change in segments.items():
+        if (not re.fullmatch(r"0|[1-9][0-9]{0,9}", key) or int(key) >= len(result["segments"])
+                or not isinstance(change, dict) or change.keys() - {"speaker", "text"}):
+            raise Problem(400, "Invalid passage")
+        entry = edits["segments"].setdefault(key, {})
+        if "speaker" in change:
+            if not isinstance(change["speaker"], str) or change["speaker"] not in speakers:
+                raise Problem(400, "Unknown speaker")
+            entry["speaker"] = change["speaker"]
+        if "text" in change:
+            entry["text"] = valid_text(change["text"], 100000, multiline=True)
+
+
+def byte_range(value, size):
+    match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value.strip(), re.I)
+    if match and size and (match[1] or match[2]):
+        first, last = match.groups()
+        start = int(first) if first else max(0, size - int(last))
+        end = min(size - 1, int(last)) if first and last else size - 1
+        if start <= end:
+            return start, end
+    raise ValueError("Unsatisfiable range")
+
+
+def attachment(name):
+    return {"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name.replace("/", "-"), safe="")}
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 60
+
+    def log_message(self, fmt, *args):
+        LOG.info("%s", (fmt % args).translate(self._control_char_table))
+
+    def headers_for(self, status, mime, size, **extra):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        for key, value in extra.items():
+            self.send_header(key, value)
+        self.end_headers()
+
+    def send(self, data, mime, status=200, **extra):
+        self.headers_for(status, mime, len(data), **extra)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def json(self, value, status=200):
+        self.send(json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8", status)
+
+    def check(self):
+        port = self.server.server_port
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if len(self.headers.get_all("Host", [])) != 1 or self.headers["Host"].lower() not in hosts:
+            raise Problem(403, "Only this Mac may connect")
+        if self.command not in ("GET", "HEAD"):
+            origins = self.headers.get_all("Origin", [])
+            if (len(origins) > 1 or (origins and origins[0].lower() not in {"http://" + h for h in hosts})
+                    or self.headers.get_all("X-Requested-With") != ["transcriber"]):
+                raise Problem(403, "Invalid request origin")
+
+    def length(self):
+        values = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_all("Transfer-Encoding") or len(values) != 1
+                or not re.fullmatch(r"[0-9]{1,19}", values[0]) or not int(values[0])):
+            raise Problem(400, "The file is empty")
+        return int(values[0])
+
+    def audio(self, file, mime="audio/mp4", **headers):
+        with file:
+            size = os.fstat(file.fileno()).st_size
+            headers["Accept-Ranges"] = "bytes"
+            start, end, status = 0, size - 1, 200
+            if "Range" in self.headers:
+                try:
+                    start, end = byte_range(self.headers["Range"], size)
+                except ValueError:
+                    headers["Content-Range"] = f"bytes */{size}"
+                    return self.send(b"", mime, 416, **headers)
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                status = 206
+            count = end - start + 1
+            self.headers_for(status, mime, count, **headers)
+            if self.command != "HEAD":
+                file.seek(start)
+                while count:
+                    chunk = file.read(min(count, BLOCK))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    count -= len(chunk)
+
+    def route(self):
+        self.check()
+        method = "GET" if self.command == "HEAD" else self.command
+        path, _, query = self.path.partition("?")
+        jobs = self.server.jobs
+        if method == "GET" and path in FILES:
+            asset, mime = FILES[path]
+            return self.send((STATIC / asset).read_bytes(), mime + "; charset=utf-8")
+        if method == "GET" and path == "/api/ping":
+            return self.json(dict(IDENTITY, busy=bool(jobs.active or jobs.pending)))
+        if method == "GET" and path == "/api/search":
+            words = valid_text(parse_qs(query).get("q", [""])[0], 200)
+            return self.json(jobs.search(words) if words else [])
+        if method == "POST" and path == "/api/import":
+            size = self.length()
+            if size > 64 * 1024 * 1024:
+                raise Problem(413, "The transcript is too large")
+            name = valid_text(unquote(self.headers.get("X-Filename", ""), errors="strict"), 512)
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise Problem(400, "The import did not finish")
+            try:
+                parsed = importer.parse(name, body)
+            except ValueError:
+                raise Problem(400, importer.BAD) from None
+            token = secrets.token_hex(16)
+            with jobs.lock:
+                while len(jobs.imports) >= 20:
+                    jobs.imports.pop(next(iter(jobs.imports)))
+                jobs.imports[token] = parsed
+            return self.json({"token": token}, 201)
+        if path == "/api/jobs" and method == "GET":
+            with jobs.lock:
+                items = jobs.listing()
+            return self.json(items)
+        if path == "/api/jobs" and method == "POST":
+            name = valid_text(unquote(self.headers.get("X-Filename", ""), errors="strict"), 512)
+            words = unquote(self.headers.get("X-Hotwords", ""), errors="strict")
+            terms = list(dict.fromkeys(w.strip() for w in re.split("[,，\r\n]", words) if w.strip()))
+            return self.json(jobs.upload(self.rfile, self.length(), name, terms, self.connection,
+                                         self.headers.get("X-Transcript")), 201)
+
+        match = re.fullmatch(rf"/api/jobs/({JOB_ID})(?:/(edits|resume|cancel|audio|source|export|package))?", path)
+        if not match:
+            raise Problem(404, "Not found")
+        job, action = jobs.root / match[1], match[2]
+        if method == "PUT" and action == "edits":
+            length = self.length()
+            if length > 8 * 1024 * 1024:
+                raise Problem(413, "The edit is too large")
+            payload = self.rfile.read(length)
+            if len(payload) != length:
+                raise Problem(400, "The edit was not received completely")
+            patch = json.loads(payload.decode("utf-8"))
+        with jobs.lock:
+            if job.is_symlink() or not (job / "meta.json").is_file():
+                raise Problem(404, "Recording not found")
+            meta, status = read(job / "meta.json"), progress(job)
+            if method == "DELETE" and not action:
+                jobs.delete(job)
+            elif method == "POST" and action == "cancel":
+                jobs.cancel(job)
+            elif method == "POST" and action == "resume":
+                if status["state"] not in ("interrupted", "canceled", "error"):
+                    raise Problem(409, "Nothing to resume")
+                jobs.enqueue(job)
+            elif method == "GET" and action == "audio":
+                file = (job / "play.m4a").open("rb")
+            elif method == "GET" and action == "source":
+                file = next(job.glob("source.*")).open("rb")
+            elif (method, action) in (("GET", None), ("GET", "export"), ("PUT", "edits"), ("POST", "package")):
+                result = jobs.transcript(job) if status["state"] == "done" else None
+                if result is None and action:
+                    raise Problem(409, "The transcription is not finished")
+                if method == "PUT":
+                    if isinstance(patch, dict) and "title" in patch:
+                        meta["title"] = valid_text(patch.pop("title"), 200) or meta["title"]
+                        atomic(job / "meta.json", meta)
+                    if patch != {}:
+                        edits = read(job / "edits.json", {"names": {}, "segments": {}})
+                        apply_patch(result, edits, patch)
+                        atomic(job / "edits.json", edits)
+            else:
+                raise Problem(405, "Method not supported")
+        if action == "package":
+            return self.json({"ready": jobs.package(job, meta, result)})
+        if method != "GET":
+            return self.json({"ok": True})
+        if action == "audio":
+            return self.audio(file)
+        if action == "source":
+            return self.audio(file, "application/octet-stream", **attachment(meta["filename"]))
+        if action == "export":
+            fmt = parse_qs(query).get("format", [""])[0]
+            if fmt not in export.MIME:
+                raise Problem(400, "Unknown export format")
+            if fmt == "mp4":
+                with jobs.lock:
+                    entry = jobs.packages.get(job)
+                    if not entry or not entry["file"]:
+                        raise Problem(409, "Prepare the subtitled file first")
+                    if self.command != "HEAD":
+                        del jobs.packages[job]
+                return self.audio(entry["file"], export.MIME[fmt], **attachment(meta["title"] + ".mp4"))
+            # These two only work beside the recording when they share its file name.
+            stem = Path(meta["filename"]).stem if fmt in ("html", "srt") else meta["title"]
+            return self.send(export.render(meta, result, fmt), export.MIME[fmt],
+                             **attachment(stem + "." + fmt))
+        self.json(dict(meta=meta, progress=status, result=result))
+
+    def dispatch(self):
+        try:
+            self.route()
+        except Problem as exc:
+            self.json({"error": str(exc)}, exc.status)
+        except (ValueError, RecursionError):
+            self.json({"error": "Invalid request"}, 400)
+        except FileNotFoundError:
+            self.json({"error": "File not found"}, 404)
+        except (ConnectionError, TimeoutError):
+            return
+        except Exception:
+            LOG.exception("Request failed")
+            self.json({"error": "Something went wrong. Check disk space and permissions; details are in jobs/server.log"}, 500)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = dispatch
+
+
+class Server(ThreadingHTTPServer):
+    def __init__(self, port=8756, root=ROOT / "jobs", command=None, trash=None):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.jobs = Jobs(Path(root), command, Path(trash) if trash else Path.home() / ".Trash")
+
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "jobs"):
+            self.jobs.stop()
+
+    def handle_error(self, request, client_address):
+        LOG.exception("Request terminated")
+
+
+def ours(port):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=.6)
+    try:
+        conn.request("GET", "/api/ping", headers={"Host": f"127.0.0.1:{port}"})
+        response = conn.getresponse()
+        return response.status == 200 and IDENTITY.items() <= json.loads(response.read(1024)).items()
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Local transcription")
+    parser.add_argument("--port", type=int, default=8756)
+    parser.add_argument("--no-open", action="store_true")
+    parser.add_argument("--with-parent", action="store_true", help="exit when the launching process does")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be 1 to 65535")
+    root = ROOT / "jobs"
+    root.mkdir(exist_ok=True)
+    logging.basicConfig(filename=root / "server.log", encoding="utf-8", level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    for port in range(args.port, 65536):
+        url = f"http://127.0.0.1:{port}/"
+        try:
+            server = Server(port, root)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE:
+                raise
+            if not ours(port):
+                continue
+            server = None
+        print(url, flush=True)
+        if server is None:
+            if not args.no_open:
+                webbrowser.open(url)
+            return
+        with server:
+            def stop(signum, frame):
+                threading.Thread(target=server.shutdown, daemon=True).start()
+
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, stop)
+            LOG.info("Serving %s", url)
+            if args.with_parent:
+                def watch(parent=os.getppid()):
+                    while os.getppid() == parent:
+                        time.sleep(1)
+                    server.shutdown()
+
+                threading.Thread(target=watch, daemon=True).start()
+            if not args.no_open:
+                threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            server.serve_forever(poll_interval=.2)
+        return
+    parser.error("no free port")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,8 @@
+models/
+jobs/
+.venv/
+.collab/
+__pycache__/
+.DS_Store
+data/
+*.app/
