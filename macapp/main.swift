@@ -1,4 +1,4 @@
-// Dialogue Recognition: a window around the local server. The page and all logic live in ../app.
+// Dialogue Recognition: a window around the local server. The page and all logic live in ../app; install.sh puts them in this bundle.
 import AppKit
 import UniformTypeIdentifiers
 import WebKit
@@ -11,7 +11,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     var window: NSWindow!
     var web: WKWebView!
     let note = NSTextField(labelWithString: "Starting…")
-    var root = ""
+    let resources = Bundle.main.resourceURL!
+    let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Dialogue Recognition")
     var base: URL?
     var server: Process?
     var quitting = false
@@ -57,29 +58,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        if findRoot() { start() } else { NSApp.terminate(nil) }
-    }
-
-    func valid(_ path: String) -> Bool {
-        FileManager.default.isExecutableFile(atPath: path + "/.venv/bin/python")
-            && FileManager.default.fileExists(atPath: path + "/app/server.py")
-    }
-
-    func findRoot() -> Bool {
-        let built = Bundle.main.object(forInfoDictionaryKey: "ProjectRoot") as? String ?? ""
-        root = [built, UserDefaults.standard.string(forKey: "root") ?? ""].first(where: valid) ?? ""
-        while root.isEmpty {
-            if selfTest { finish(["error": "project folder missing"]) }
-            if ask("The Dialogue Recognition folder was not found", "It used to be at:\n\(built)\n\nIf you moved it, choose its new location.", ["Choose Folder…", "Quit"]) != 0 { return false }
-            let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
-            if panel.runModal() == .OK, let path = panel.url?.path, valid(path) {
-                UserDefaults.standard.set(path, forKey: "root")
-                root = path
-            }
-        }
-        return true
+        start()
     }
 
     func start() {
@@ -88,11 +67,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.isHidden = true
         base = nil
         let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: root + "/.venv/bin/python")
+        process.executableURL = resources.appendingPathComponent("python/bin/python3")
         process.arguments = ["-u", "-m", "app.server", "--no-open", "--with-parent"]
-        process.currentDirectoryURL = URL(fileURLWithPath: root)
+        process.currentDirectoryURL = resources
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (environment["PATH"] ?? "/usr/bin:/bin")
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"   // Writing into the bundle would break its signature.
+        environment["PYTHONNOUSERSITE"] = "1"
+        environment["PYTHONHOME"] = nil
+        environment["PYTHONPATH"] = nil
         process.environment = environment
         process.standardOutput = pipe
         process.standardInput = FileHandle.nullDevice
@@ -124,10 +107,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             server = nil
             return failed()
         }
-        // On first launch macOS holds the server back until the user answers its folder prompt.
+        // macOS checks a newly installed app the first time it runs.
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             guard self.server === process && self.base == nil else { return }
-            self.note.stringValue = "Your recordings are kept in the Documents folder.\nIf macOS asks for access, choose Allow."
+            self.note.stringValue = "Starting… The first launch takes a little longer."
         }
     }
 
@@ -139,10 +122,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let old = server
         server = nil
         old?.terminate()
-        switch ask("Dialogue Recognition stopped working", "Finished transcripts and edits are safe.\n\nIf you declined access to the Documents folder, turn it on in System Settings › Privacy & Security › Files and Folders.", ["Restart", "Show Log", "Quit"]) {
+        switch ask("Dialogue Recognition stopped working", "Finished transcripts and edits are safe.", ["Restart", "Show Log", "Quit"]) {
         case 0: start()
         case 1:
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root + "/jobs/server.log")])
+            NSWorkspace.shared.activateFileViewerSelecting([library.appendingPathComponent("jobs/server.log")])
             failed()
         default: NSApp.terminate(nil)
         }
@@ -339,6 +322,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     // MARK: Menus
 
     @objc func importFiles() { window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('files').click()") }
+    @objc func showLibrary() { NSWorkspace.shared.open(library) }
     @objc func find() { web.evaluateJavaScript("focusSearch()") }
     @objc func reloadPage() { web.reload() }
     @objc func zoomIn() { web.pageZoom = min(2, web.pageZoom + 0.1) }
@@ -362,7 +346,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         _ = add("Dialogue Recognition", [("About Dialogue Recognition", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("-", nil, ""),
                          ("Hide Dialogue Recognition", #selector(NSApplication.hide(_:)), "h"), ("-", nil, ""),
                          ("Quit Dialogue Recognition", #selector(NSApplication.terminate(_:)), "q")])
-        _ = add("File", [("Import…", #selector(importFiles), "o"), ("-", nil, ""),
+        _ = add("File", [("Import…", #selector(importFiles), "o"), ("Show Library in Finder", #selector(showLibrary), ""), ("-", nil, ""),
                        ("Close Window", #selector(NSWindow.performClose(_:)), "w")])
         _ = add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("-", nil, ""),
                        ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),

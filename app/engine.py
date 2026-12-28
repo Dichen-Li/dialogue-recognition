@@ -24,8 +24,8 @@ import traceback
 import numpy as np
 import soundfile as sf
 
-ROOT = Path(__file__).resolve().parents[1]
-MODELS = ROOT / "models"
+from .paths import MODELS, ROOT
+
 RATE = 16000
 MAX_TOKENS = 8192
 MISSING = "[inaudible]"

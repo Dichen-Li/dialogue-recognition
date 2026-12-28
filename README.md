@@ -1,0 +1,79 @@
+# Dialogue Recognition
+
+A Mac app that turns long recordings with several speakers into searchable text. It handles
+Chinese, English and a mix of both, keeps speaker labels consistent through the whole recording,
+and runs on the Mac's own GPU. Once installed it works offline: recordings are never uploaded.
+
+- Import audio or video of any length, or a recording that already has subtitles.
+- Click any sentence to hear it, search across all recordings, rename or merge speakers, correct text.
+- Export one MP4 with the recording and its subtitles. It plays in video players such as VLC and
+  opens in the app again without transcribing. SRT, Word, text, Markdown and HTML are available too.
+
+中文使用说明：[使用说明.md](使用说明.md)
+
+## Install
+
+Needs a Mac with Apple silicon, macOS 14 or later, and about 8 GB of free space.
+Developed and tested on macOS 27.2.
+
+```bash
+xcode-select --install
+brew install git uv ffmpeg
+git clone https://github.com/Dichen-Li/dialogue-recognition.git
+cd dialogue-recognition
+./install.sh
+```
+
+Skip the first line if Apple's command line tools are already installed.
+[Homebrew](https://brew.sh) provides `brew`.
+
+`install.sh` prepares Python and the packages, runs the tests, downloads the models (about 6 GB, first
+time only), builds the app on your Mac and puts it in Applications. Open **Dialogue Recognition**
+from there, or from Spotlight or Launchpad.
+
+The installed app does not use the cloned folder, but it does need FFmpeg to stay installed.
+
+| What | Where |
+|---|---|
+| App, with Python and all packages | `/Applications/Dialogue Recognition.app` |
+| Recordings, transcripts and models | `~/Library/Application Support/Dialogue Recognition` |
+
+To update, run `git pull && ./install.sh`. Recordings and models are kept. To uninstall, delete both items in the table;
+the second one contains your recordings.
+
+## Change the code
+
+1. Edit the files in the cloned folder.
+2. Run `./install.sh` to test, rebuild and reinstall. Changes do not reach the app until you do.
+3. Save them to GitHub:
+
+   ```bash
+   git add -A
+   git commit -m "Describe the change"
+   git push
+   ```
+
+To try a change in the browser before installing it, with a separate, empty library:
+
+```bash
+TRANSCRIBER_JOBS="$PWD/build/jobs" build/python/bin/python3 -B -m app.server
+```
+
+| Path | Contents |
+|---|---|
+| `app/engine.py` | Transcription and speaker recognition |
+| `app/server.py`, `importer.py`, `export.py`, `media.py` | Local server, import and export |
+| `app/static/` | The interface |
+| `macapp/` | Mac window, icon and app details |
+| `tests/` | Tests, run by every install |
+| `requirements.txt`, `models.txt` | Exact package and model versions |
+
+## Models
+
+| Model | Used for | License |
+|---|---|---|
+| [MOSS-Transcribe-Diarize 0.9B, MLX](https://huggingface.co/vanch007/mlx-MOSS-Transcribe-Diarize), from [OpenMOSS-Team](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) | Transcription | Apache 2.0 |
+| [Qwen3-ASR 1.7B 8-bit, MLX](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit), from [Qwen](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) | Retrying missed or faulty passages | Apache 2.0 |
+| [speakrs models](https://huggingface.co/avencera/speakrs-models), from pyannote | Telling speakers apart | CC BY 4.0 |
+
+Overlapping speech, distant microphones and noise cause more errors. Check important passages against the recording.

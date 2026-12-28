@@ -1,4 +1,4 @@
-# Exact versions this release was tested with (Python 3.12, Apple silicon). See SETUP.md.
+# Exact versions this release was tested with (Python 3.12, Apple silicon). Installed by install.sh.
 
 # Used directly; huggingface-hub only downloads the models
 huggingface-hub==2.8.0

@@ -1,0 +1,4 @@
+# folder               Hugging Face repository                 revision
+moss-td                vanch007/mlx-MOSS-Transcribe-Diarize    810767dc34a502af3b93360c27ee40c7d6242b69
+qwen3-asr-1.7b-8bit    mlx-community/Qwen3-ASR-1.7B-8bit       a8379a2e2f9e313c9292cdf1af4055ab56d50d55
+speakrs                avencera/speakrs-models                 38591841aca2fc658a56acc850b19cc95ef7af7e

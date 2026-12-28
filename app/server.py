@@ -5,6 +5,7 @@ from collections import deque
 from datetime import datetime
 import errno
 import fcntl
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,13 +26,15 @@ from urllib.parse import parse_qs, quote, unquote
 import webbrowser
 
 from . import engine, export, importer, media
+from .paths import JOBS, ROOT
 
-ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "app" / "static"
 FILES = {"/": ("index.html", "text/html"), "/static/app.js": ("app.js", "text/javascript"),
          "/static/style.css": ("style.css", "text/css")}
 JOB_ID = r"[0-9]{8}-[0-9]{6}-[a-zA-Z0-9]{4}"
-IDENTITY = {"app": "local-recording-transcriber", "version": 2}
+# A second window joins a running server only when both use the same recordings.
+IDENTITY = {"app": "local-recording-transcriber", "version": 3,
+            "library": hashlib.sha256(str(JOBS).encode()).hexdigest()[:12]}
 BLOCK = 256 * 1024
 LOG = logging.getLogger("transcriber")
 
@@ -612,13 +615,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         except Exception:
             LOG.exception("Request failed")
-            self.json({"error": "Something went wrong. Check disk space and permissions; details are in jobs/server.log"}, 500)
+            self.json({"error": "Something went wrong. Check disk space and permissions; details are in server.log"}, 500)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_OPTIONS = dispatch
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, port=8756, root=ROOT / "jobs", command=None, trash=None):
+    def __init__(self, port=8756, root=JOBS, command=None, trash=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.jobs = Jobs(Path(root), command, Path(trash) if trash else Path.home() / ".Trash")
 
@@ -651,8 +654,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be 1 to 65535")
-    root = ROOT / "jobs"
-    root.mkdir(exist_ok=True)
+    root = JOBS
+    root.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=root / "server.log", encoding="utf-8", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     for port in range(args.port, 65536):
