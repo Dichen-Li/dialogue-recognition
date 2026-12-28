@@ -7,3 +7,21 @@ __pycache__/
 data/
 *.app/
 build/
+
+# Never commit recordings or transcripts, wherever they are saved
+*.[mM]4[aAvVbB]
+*.[mM][pP][34]
+*.[wW][aA][vV]
+*.[fF][lL][aA][cC]
+*.[aA][aA][cC]
+*.[aA][iI][fF]*
+*.[cC][aA][fF]
+*.[oO][gGpP][gGuU]*
+*.[wW][eE][bB][mM]
+*.[wW][mM][aA]
+*.[aA][mM][rR]
+*.[mM][kK][vV]
+*.[mM][oO][vV]
+*.[sS][rR][tT]
+*.[vV][tT][tT]
+*.docx
