@@ -87,15 +87,23 @@ def known(client, source, jobs):
     return None
 
 
-def bar(percent, message, seconds=None, columns=80):
-    """One terminal line, short enough never to wrap."""
+def clock(seconds):
+    if seconds is None:
+        return "-:--"
+    minutes, seconds = divmod(max(0, round(seconds)), 60)
+    return f"{minutes // 60}:{minutes % 60:02}:{seconds:02}" if minutes >= 60 else f"{minutes}:{seconds:02}"
+
+
+def bar(percent, message, seconds=None, columns=80, color=False):
+    """One terminal line in the style of pip and uv, short enough never to wrap."""
     percent = max(0, min(100, percent or 0))
-    size = max(10, min(30, columns - 50))
-    filled = int(size * percent / 100)
-    left = ""
-    if seconds is not None and seconds >= 1:
-        left = f", {round(seconds / 60)} min left" if seconds >= 90 else f", {round(seconds)} s left"
-    return f'  {"█" * filled}{"░" * (size - filled)} {int(percent):3}%  {message}{left}'[:max(20, columns - 1)]
+    size = max(10, min(40, columns - 48))
+    halves = int(size * 2 * percent / 100)
+    done = "━" * (halves // 2) + "╸" * (halves % 2)
+    rest = ("━" if color else " ") * (size - len(done))
+    # The engine's own estimate is dropped: the clock already shows the time left.
+    text = f" {int(percent):3}% {clock(seconds):>5}  {message.split(', about ')[0]}"[:max(0, columns - size - 3)]
+    return f"  \033[32m{done}\033[90m{rest}\033[0m{text}" if color else f"  {done}{rest}{text}"
 
 
 def finish(client, job, show):
@@ -128,16 +136,17 @@ def run(client, files, formats, folder=None, words="", overwrite=False, progress
 
     started() is called once, when the first recording is in the library."""
     failed, live, taken = 0, progress and sys.stdout.isatty(), set()
+    color = "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
 
     def show(message, percent=0, seconds=None):
         if live:
-            print("\r\033[K" + bar(percent, message, seconds, shutil.get_terminal_size().columns), end="", flush=True)
+            print("\r\033[K" + bar(percent, message, seconds, shutil.get_terminal_size().columns, color), end="", flush=True)
 
     def result(text):
         say(("\r\033[K" if live else "") + "  " + text)
 
     for number, source in enumerate(files, 1):
-        say(f"[{number}/{len(files)}] {source.name}")
+        say(f"[{number}/{len(files)}] {source.name}" if len(files) > 1 else source.name)
         try:
             wanted = []
             for fmt in formats:
@@ -151,8 +160,9 @@ def run(client, files, formats, folder=None, words="", overwrite=False, progress
             taken.update(out for _, out in wanted)
             if not wanted:
                 continue
-            job = known(client, source, jobs)
+            job, began = known(client, source, jobs), None
             if job is None:
+                began = time.monotonic()
                 show("Importing")
                 with source.open("rb") as f:
                     job = client.call("POST", "", f, {"X-Filename": quote(source.name), "X-Hotwords": quote(words),
@@ -161,6 +171,9 @@ def run(client, files, formats, folder=None, words="", overwrite=False, progress
                 started()
                 started = None
             finish(client, job, show)
+            if live and began:
+                show("Transcribed", 100, time.monotonic() - began)
+                say("")
             for fmt, out in wanted:
                 show(f"Saving {fmt.upper()}", 100)
                 write(client, job, fmt, out)

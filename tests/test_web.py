@@ -431,12 +431,15 @@ class Web(unittest.TestCase):
             cli.collect([folder/"missing.m4a"])
 
     def test_progress_bar(self):
-        self.assertEqual(cli.bar(50,"Transcribing",240),"  " + "█"*15 + "░"*15 + "  50%  Transcribing, 4 min left")
-        self.assertIn("30 s left",cli.bar(90,"Transcribing",30))
-        self.assertTrue(cli.bar(None,"Waiting").startswith("  ░"))
-        self.assertTrue(cli.bar(140,"Done").startswith("  " + "█"*30 + " 100%"))
+        self.assertEqual(cli.bar(50,"Transcribing",240,100),"  " + "━"*20 + " "*20 + "  50%  4:00  Transcribing")
+        self.assertEqual(cli.bar(50,"Transcribing",3725,100,True),
+                         "  \033[32m" + "━"*20 + "\033[90m" + "━"*20 + "\033[0m  50% 1:02:05  Transcribing")
+        self.assertIn("╸",cli.bar(51.3,"Transcribing",30,100))
+        self.assertTrue(cli.bar(None,"Waiting",None,100).endswith("   0%  -:--  Waiting"))
+        self.assertTrue(cli.bar(140,"Done",0,100).startswith("  " + "━"*40 + " 100%"))
+        self.assertTrue(cli.bar(5,"Identifying speakers, about 9 s",9,100).endswith("Identifying speakers"))
         for columns in (20,40,80,200):
-            self.assertLess(len(cli.bar(33,"Transcribing part 10 of 61",3600,columns)),max(21,columns))
+            self.assertLess(len(cli.bar(33,"Transcribing part 10 of 61",3600,columns)),columns)
 
     def test_import_subtitles(self):
         srt = "\ufeff1\r\n00:00:01,000 --> 00:00:02,000\r\n小李：你好\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,500\r\n小李：world\r\n\r\n3\r\n00:00:04,000 --> 00:00:05,000\r\nAnn: 时间 10:30\r\n"
