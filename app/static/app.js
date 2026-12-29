@@ -94,20 +94,43 @@ if (shell) document.addEventListener('mousedown',e => {
   shell.postMessage({do:e.detail === 2 ? 'double' : 'drag'});
 });
 
-/** Changes the screen: 'in' and 'back' move it sideways, 'swap' only fades. */
+/** Changes the screen: 'in' and 'back' move it sideways, 'swap' only fades. The screens themselves move,
+    because the browser's own picture of a transcript of several hours comes out empty. */
+let settle = () => {};
 function turn(way, change) {
-  const root = document.documentElement;
-  if (!way || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return change();
-  root.dataset.turn = way;
-  const move = document.startViewTransition(change);
-  move.ready.catch(() => {});   // A newer one took over.
-  move.finished.catch(() => {}).then(() => { if (turning === move) delete root.dataset.turn; });
-  turning = move;
-  // A covered window is not drawn, so its movement would never start: change at once then.
-  setTimeout(() => move.skipTransition(),900);
-  return move.updateCallbackDone;
+  settle();
+  if (!way || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return change();
+  const time = {duration:380,easing:'cubic-bezier(.3,.45,.1,1)',fill:'both'};
+  if (way === 'swap') {
+    change();
+    $('reader').querySelector('.layout').animate({opacity:[0,1]},{duration:180,easing:'ease-out'});
+    return;
+  }
+  const home = $('home'), reader = $('reader'), leaving = way === 'in' ? home : reader;
+  leaving.classList.add('leaving');   // Still drawn, although it is already hidden for everything else.
+  // Nothing can be clicked meanwhile. (Making the page inert would restyle thousands of passages first.)
+  const cover = node('div','cover'), moves = [];
+  document.body.append(cover);
+  settle = () => {
+    settle = () => {};
+    clearTimeout(end);
+    leaving.classList.remove('leaving');
+    cover.remove();
+    moves.forEach(move => move.cancel());
+  };
+  const end = setTimeout(() => settle(),time.duration + 60);   // A covered window draws nothing, so do not wait for its frames.
+  try { change(); } catch (err) { settle(); throw err; }
+  // Written out for each direction: played in reverse, the browser draws only half as many frames.
+  const slide = (screen, from, to, fade) => {
+    const bar = screen.querySelector('.bar');
+    // The bar stays where it is while its screen moves, and only fades.
+    moves.push(screen.animate({transform:[`translateX(${from}%)`,`translateX(${to}%)`]},time),
+      bar.animate({transform:[`translateX(${-from}%)`,`translateX(${-to}%)`]},time),
+      bar.animate({opacity:fade},{...time,duration:200,easing:'linear'}));
+  };
+  if (way === 'in') { slide(reader,100,0,[0,1]); slide(home,0,-26,[1,0]); }
+  else { slide(reader,0,100,[1,0]); slide(home,-26,0,[0,1]); }
 }
-let turning;
 
 // Where each recording was left, so hours of audio need not be found again.
 function remembered(id) { return Number(localStorage.getItem('at-' + id)) || 0; }
@@ -615,27 +638,32 @@ async function navigate() {
   if (!audio.paused) keepPlace();
   quiet();
   $('export').open = false;
-  if (!id) return turn(from === 'reader' && 'back',() => {
+  if (!id) {
+    // Have the list ready first: drawing it during the movement would hold that up.
+    const jobs = from === 'reader' && await Promise.race([api('').catch(() => null),new Promise(done => setTimeout(done,150))]);
     if (token !== generation) return;
-    arrived = true;
-    quiet();
-    audio.removeAttribute('src');
-    audio.load();
-    data = null;
-    $('reader').hidden = true;
-    $('home').hidden = false;
-    if (from !== 'home') $('shelf').scrollTop = shelfAt;
-    document.title = 'Dialogue Recognition';
-    tellShell();
-    if ($('find').value.trim()) findAll();
-    refresh();
-  });
+    return turn(from === 'reader' && 'back',() => {
+      arrived = true;
+      quiet();
+      audio.removeAttribute('src');
+      audio.load();
+      data = null;
+      $('reader').hidden = true;
+      $('home').hidden = false;
+      if (jobs) showJobs(library = arrange(jobs));
+      if (from !== 'home') $('shelf').scrollTop = shelfAt;
+      document.title = 'Dialogue Recognition';
+      tellShell();
+      if ($('find').value.trim()) findAll();
+      refresh();
+    });
+  }
   try {
     if (!/^\d{8}-\d{6}-[a-zA-Z0-9]{4}$/.test(id)) throw new Error('This recording address is not valid');
     const job = await api('/' + id);
     if (token !== generation) return;
     if (!job.result) throw new Error('This transcription is not finished yet');
-    await turn({home:'in',reader:'swap'}[from],() => { if (token === generation) openRecording(id,spot,job,token); });
+    turn({home:'in',reader:'swap'}[from],() => openRecording(id,spot,job,token));
   } catch (err) {
     if (token === generation) { showHome(); fail(err); }
   }

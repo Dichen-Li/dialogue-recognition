@@ -6,7 +6,7 @@
      only the playhead over the red waveform is the system's blue. The rest is black and grey. */
   --live:color-mix(in srgb,var(--rec) 12%,var(--paper)); --ring:color-mix(in srgb,var(--ink) 38%,transparent);
   --fill:color-mix(in srgb,var(--ink) 6%,transparent); --fill2:color-mix(in srgb,var(--ink) 11%,transparent);
-  --lift:0 0 0 .5px #00000012,0 1px 2px #0000000d,0 8px 24px #0000000d; --float:0 0 0 .5px #0000001a,0 4px 12px #0000001f,0 14px 36px #0000001f;
+  --float:0 0 0 .5px #0000001a,0 4px 12px #0000001f,0 14px 36px #0000001f;
   --rec:#ff3b30; --head:#08f; --a:#0f766a; --b:#3f5bb5; --c:#a13d74; --d:#94630f; --e:#6a4fb0; --f:#1f6f96;
   /* The bar at the top is part of the window: 52 points high at any zoom, with room for the three buttons at its left. */
   --unit:1; --room:0px; --bar:calc(52px*var(--unit)); --side:232px;
@@ -17,7 +17,7 @@
   :root {
     --bg:#141415; --paper:#1c1c1e; --ink:#f5f5f7; --soft:#a1a1a6; --faint:#86868b; --line:#303033; --hover:#2a2a2d;
     --red:#ff6961; --warn:#e0b468; --hit:#6a5918; --now:#a5641c;
-    --lift:0 0 0 .5px #ffffff1a,0 1px 2px #0003; --float:0 0 0 .5px #ffffff26,0 6px 18px #0007,0 16px 40px #0006;
+    --float:0 0 0 .5px #ffffff26,0 6px 18px #0007,0 16px 40px #0006;
     --rec:#ff453a; --head:#0091ff; --a:#66cdbb; --b:#94adff; --c:#ec9ac6; --d:#e2b566; --e:#b7a4ff; --f:#74c3e6;
   }
 }
@@ -55,7 +55,6 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance:none }
 .field:focus-within,#keepName:focus { box-shadow:0 0 0 2px var(--ring) }
 .time,#count,#total,.num { font-variant-numeric:tabular-nums }
 .line { display:flex; align-items:center; gap:8px }
-.panel,.found,#vocab { background:var(--paper); border-radius:16px; box-shadow:var(--lift) }
 .panel:empty { display:none }
 #error { position:fixed; top:calc(var(--bar) + 12px); left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:10px; max-width:min(640px,90vw); padding:9px 8px 9px 16px; background:var(--paper); border-left:4px solid var(--red); border-radius:14px; box-shadow:var(--float); z-index:20 }
 
@@ -63,8 +62,8 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance:none }
 .cut { min-width:0; overflow:hidden; text-overflow:clip!important; white-space:pre } .cut::before { content:attr(data-name); display:block; height:0; overflow:hidden; visibility:hidden } .cut>span { display:block; overflow:hidden }
 
 /* The bar and the screens under it */
-main { position:fixed; inset:0; view-transition-name:screen }
-.bar { position:absolute; inset:0 0 auto; z-index:3; display:flex; align-items:center; gap:8px; height:52px; padding:0 14px 0 max(18px,calc(var(--room) + 14px)); view-transition-name:bar; cursor:default; -webkit-user-select:none; user-select:none }
+main { position:fixed; inset:0 }
+.bar { position:absolute; inset:0 0 auto; z-index:3; display:flex; align-items:center; gap:8px; height:52px; padding:0 14px 0 max(18px,calc(var(--room) + 14px)); cursor:default; -webkit-user-select:none; user-select:none }
 .bar button,.bar summary,.bar .icon { height:32px } .bar .icon:not(.small) { width:36px; border-radius:16px } .bar .icon:not(.small):hover:not(:disabled) { background:var(--fill) }
 .bar .icon.small { flex:none; height:24px; width:24px }
 .heading { flex:1; min-width:0 } .heading .line { gap:3px; height:19px }
@@ -72,54 +71,48 @@ main { position:fixed; inset:0; view-transition-name:screen }
 .heading p { color:var(--soft); font-size:11.5px; line-height:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #sortBox { position:relative; display:flex; align-items:center; margin:0 -4px 0 0 } #sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
 #sortBox:focus-within:has(:focus-visible) { outline:2px solid var(--ring) }
-/* Opening a recording pushes it in from the right, and going back takes it out again. The bar stays and only its contents fade. */
-::view-transition { pointer-events:none } ::view-transition-group(*) { animation-duration:.4s; animation-timing-function:cubic-bezier(.3,.75,.1,1) }
-::view-transition-old(root),::view-transition-new(root) { animation:none }
-::view-transition-old(bar),::view-transition-new(bar) { animation-duration:.22s } ::view-transition-group(bar) { z-index:2 }
-::view-transition-old(screen),::view-transition-new(screen) { animation-duration:.16s }
-[data-turn=in]::view-transition-new(screen) { animation:.4s cubic-bezier(.3,.75,.1,1) both push; mix-blend-mode:normal }
-[data-turn=in]::view-transition-old(screen) { animation:.4s cubic-bezier(.3,.75,.1,1) both under; mix-blend-mode:normal }
-[data-turn=back]::view-transition-old(screen) { animation:.36s cubic-bezier(.3,.75,.1,1) both reverse-push; mix-blend-mode:normal; z-index:1 }
-[data-turn=back]::view-transition-new(screen) { animation:.36s cubic-bezier(.3,.75,.1,1) both reverse-under; mix-blend-mode:normal }
-@keyframes push { from { transform:translateX(100%) } } @keyframes under { to { transform:translateX(-26%); filter:brightness(.94) } }
-@keyframes reverse-push { to { transform:translateX(100%) } } @keyframes reverse-under { from { transform:translateX(-26%); filter:brightness(.94) } }
+/* Both screens: the bar, a line, white paper, a line, and the main control at the foot. */
+.foot { display:flex; align-items:center; gap:8px; padding:10px 22px 11px 16px; border-top:1px solid var(--line); background:var(--paper); z-index:2 }
+.search { width:clamp(200px,25vw,320px); padding-right:4px; gap:4px } .search svg:first-child { margin-right:4px }
+#import,#export summary { min-width:100px; justify-content:center }
+/* The screen that is sliding out. */
+#home.leaving { display:flex!important } #reader.leaving { display:flex!important } .cover { position:fixed; inset:0; z-index:30 }
 
 /* Home */
-#home { padding-top:var(--bar); background:var(--bg) }
-#shelf { height:100%; overflow-y:auto; overscroll-behavior:contain } #shelf>div { width:min(960px,100% - 64px); margin:auto; padding:18px 0 118px }
-#home .field { width:clamp(190px,22vw,270px) }
-@media (max-width:1040px) { #wordsButton { width:36px; padding:0; justify-content:center; background:transparent; color:var(--soft) } #wordsButton span { display:none } }
-#vocab { padding:16px 18px 18px; margin-bottom:14px }
-#vocab label { display:block; color:var(--soft); margin-bottom:10px }
-#wordsButton[aria-expanded=true] { background:var(--fill2) }
+#home { display:flex; flex-direction:column; padding-top:var(--bar); background:var(--paper) }
+#shelf { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; border-top:1px solid var(--line) } #shelf>div { width:min(1180px,100% - 40px); margin:auto; padding:10px 0 28px }
+#pick { padding:0 11px; background:transparent; color:var(--soft) } #pick:hover:not(:disabled) { background:var(--fill); color:var(--ink) } .picking #pick { background:var(--fill2); color:var(--ink) }
+#vocab { padding:14px 16px 16px; margin:8px 0 14px; background:var(--bg); border-radius:12px } #vocab textarea { background:var(--paper) }
+#vocab label { display:block; color:var(--soft); font-size:12.5px; margin-bottom:10px }
+#wordsButton[aria-expanded=true] { background:var(--fill2)!important; color:var(--ink) }
 #uploads { margin-bottom:14px }
-.job { position:relative; display:grid; grid-template-columns:116px minmax(0,1fr) 72px 172px 74px; align-items:center; gap:18px; padding:14px 12px 14px 20px; min-height:74px }
-.job+.job::before { content:""; position:absolute; top:0; left:154px; right:0; height:1px; background:var(--line) }
-.job:first-child { border-radius:16px 16px 0 0 } .job:last-child { border-radius:0 0 16px 16px } .job:only-child { border-radius:16px }
-#uploads .job { grid-template-columns:minmax(0,1fr) 72px 172px 74px }
+.job { position:relative; display:grid; grid-template-columns:116px minmax(0,1fr) 72px 172px 74px; align-items:center; gap:18px; padding:12px; min-height:68px; border-radius:12px }
+.job+.job::before { content:""; position:absolute; top:0; left:146px; right:12px; height:1px; background:var(--line) }
+#uploads .job { grid-template-columns:minmax(0,1fr) 72px 172px 74px } #uploads .job+.job::before { left:12px }
 .thumb { width:116px; height:34px }
-.job.ready:hover { background:color-mix(in srgb,var(--hover) 55%,var(--paper)) }
-.name { display:block; max-width:100%; height:auto; padding:0; border:0; background:none!important; overflow:hidden; text-overflow:ellipsis; text-align:left; font-weight:600; font-size:15px; border-radius:0 }
-.ready .name::after,.picking button.name::after { content:""; position:absolute; inset:0; border-radius:14px }
+/* The line above and below a highlighted row gives way to its shape. */
+.job.ready:hover { background:var(--fill) } .job:is(.ready:hover,.picked)::before,.job:is(.ready:hover,.picked)+.job::before { visibility:hidden }
+.name { display:block; max-width:100%; height:auto; padding:0; border:0; background:none!important; overflow:hidden; text-overflow:ellipsis; text-align:left; font-weight:600; font-size:14px; border-radius:0 }
+.ready .name::after,.picking button.name::after { content:""; position:absolute; inset:0; border-radius:12px }
 .ready .name:focus-visible { outline:none } .ready .name:focus-visible::after { outline:2px solid var(--ring); outline-offset:-2px }
-.job-info p { color:var(--soft); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.job>.num { color:var(--soft); font-size:13px; text-align:right }
+.job-info p { color:var(--soft); font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.job>.num { color:var(--soft); font-size:12.5px; text-align:right }
 .job .line { position:relative; justify-content:flex-end; gap:0 }
-.job-status { grid-column:-4/-2; color:var(--soft); font-size:13px; min-width:0 }
+.job-status { grid-column:-4/-2; color:var(--soft); font-size:12.5px; min-width:0 }
 .job-status div { display:flex; justify-content:space-between; gap:12px } .job-status:not(:has(progress)) div { justify-content:flex-end }
 .problem { color:var(--red)!important; white-space:normal!important }
 progress { -webkit-appearance:none; appearance:none; display:block; width:100%; height:4px; margin-top:7px; border:0; border-radius:2px; overflow:hidden; background:var(--line) }
 progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-progress-value { background:var(--ink); border-radius:2px; transition:width .3s }
 .trash { opacity:.55 } .job:hover .trash,.trash:focus-visible { opacity:1 } .trash:hover:not(:disabled) { color:var(--red) }
-#drop { display:grid; justify-items:center; padding:84px 24px; background:var(--paper); border-radius:20px; box-shadow:var(--lift); text-align:center }
+#drop { display:grid; justify-items:center; padding:max(40px,16vh) 24px 40px; text-align:center }
 #drop svg { width:52px; height:52px; color:var(--rec) }
 #drop h2 { font-size:18px; margin-top:14px }
 #drop p { color:var(--soft); margin:5px 0 22px }
-#hint { color:var(--faint); font-size:13px; text-align:center; margin-top:18px }
+#hint { flex:1; min-width:0; padding-left:16px; color:var(--faint); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis } .picking #hint { display:none }
 #home.over::after { content:"Release to import"; position:fixed; inset:12px; display:grid; place-items:center; font-size:20px; font-weight:600; color:var(--ink); background:color-mix(in srgb,var(--bg) 88%,transparent); border:2px solid var(--ink); border-radius:18px; z-index:9; pointer-events:none }
-.found { margin-bottom:12px; overflow:hidden }
-.found h3 { padding:13px 20px; font-size:14px } .found h3 span { color:var(--faint); font-weight:400; margin-left:8px }
-.hit { display:grid; grid-template-columns:62px 104px 1fr; gap:14px; width:100%; height:auto; padding:9px 20px; border:0; border-top:1px solid var(--line); border-radius:0; background:none; text-align:left; white-space:normal; font-weight:400; align-items:baseline }
+.found+.found { margin-top:10px }
+.found h3 { padding:10px 12px; font-size:14px } .found h3 span { color:var(--faint); font-weight:400; margin-left:8px }
+.hit { display:grid; grid-template-columns:62px 104px 1fr; gap:14px; width:100%; height:auto; padding:8px 12px; border:0; border-radius:12px; background:none; text-align:left; white-space:normal; font-weight:400; align-items:baseline }
 .hit .time { color:var(--faint); font-size:13px } .hit .who { color:var(--soft); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .hit span:last-child { overflow-wrap:anywhere }
 .hit.open { display:block; color:var(--soft) }
@@ -128,18 +121,17 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 /* Several recordings at once */
 .tick { display:none; width:22px; height:22px; border-radius:50%; box-shadow:inset 0 0 0 1.5px var(--faint); color:transparent; align-items:center; justify-content:center }
 .tick svg { width:14px; height:14px; stroke-width:2.6 }
-.picking #jobs .job { grid-template-columns:22px 116px minmax(0,1fr) 72px 172px 74px } .picking #jobs .job+.job::before { left:194px }
+.picking #jobs .job { grid-template-columns:22px 116px minmax(0,1fr) 72px 172px 74px } .picking #jobs .job+.job::before { left:186px }
 .picking #jobs .tick { display:flex } .picking .job .line { visibility:hidden } .picking .job:not(:has(button.name)) { opacity:.45 }
 .job.picked { background:var(--hover)!important } .picked .tick { background:var(--ink); box-shadow:none; color:var(--paper) }
-#picker { position:fixed; left:50%; bottom:30px; z-index:4; transform:translateX(-50%); display:flex; align-items:center; gap:8px; padding:8px 8px 8px 20px; background:var(--paper); border-radius:26px; box-shadow:var(--float) }
-#picked { min-width:128px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
+#picker { flex:1; min-width:0; display:flex; align-items:center; gap:8px; height:44px; padding-left:16px }
+#picked { flex:1; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
 #pickTrash:not(:disabled) { color:var(--red) }
 
 /* Recording */
-#record { position:fixed; right:32px; bottom:30px; z-index:4; width:68px; height:68px; padding:0; justify-content:center; border-radius:50%; background:var(--paper)!important; box-shadow:var(--float) }
-@media (prefers-color-scheme:dark) { #record { background:#3a3a3c!important } }
-#record i { width:52px; height:52px; border-radius:50%; background:var(--rec); transition:transform .16s,border-radius .16s }
-#record:hover i { transform:scale(1.05) } #record:active i { transform:scale(.92) } #record:disabled { opacity:1 }
+#record { flex:none; width:44px; height:44px; padding:0; margin-left:auto; justify-content:center; border-radius:50%; background:var(--live) }
+#record:hover:not(:disabled) { background:color-mix(in srgb,var(--rec) 20%,var(--paper)) } #record:disabled { opacity:1 }
+#record i { width:22px; height:22px; border-radius:50%; background:var(--rec); transition:transform .16s } #record:active i { transform:scale(.88) }
 #record.starting i { animation:starting .9s ease-in-out infinite alternate } @keyframes starting { to { transform:scale(.8); opacity:.55 } }
 #recorder { display:flex; flex-direction:column; background:var(--paper) }
 #recorder header { display:grid; align-content:center; min-height:var(--bar); padding:0 100px; text-align:center; cursor:default; -webkit-user-select:none; user-select:none }
@@ -180,7 +172,6 @@ dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:
 .entry strong { display:block; font-weight:550; font-size:13.5px; line-height:1.4; overflow:hidden; text-overflow:ellipsis } .entry .num { color:var(--soft); font-size:12px; line-height:1.4 }
 .desk { flex:1; min-width:0; display:flex; flex-direction:column; padding-top:var(--bar); container:desk/inline-size }
 #saving:not(:empty)::before { content:" · " }
-.search { width:clamp(200px,25vw,320px); padding-right:4px; gap:4px } .search svg:first-child { margin-right:4px }
 #count { color:var(--faint); font-size:12.5px; margin-right:2px }
 #export { position:relative }
 #export summary { list-style:none } #export summary::-webkit-details-marker { display:none }
@@ -231,7 +222,6 @@ aside p { padding:14px 10px 0; color:var(--faint); font-size:12.5px }
 .seg:hover .edit,.edit:focus-visible,.blank .edit { opacity:1 }
 mark { background:var(--hit); color:inherit; border-radius:2px } mark.selected { background:var(--now) }
 #follow { position:absolute; right:24px; bottom:18px; background:var(--paper)!important; box-shadow:var(--float); color:var(--rec) }
-.player { display:flex; align-items:center; gap:8px; padding:10px 22px 11px 16px; border-top:1px solid var(--line); background:var(--paper); z-index:2 }
 .player .icon svg { width:26px; height:26px; stroke-width:1.5 }
 #play { width:44px; height:44px; padding:0; justify-content:center; border-radius:50%; background:var(--live); color:var(--rec) }
 #play svg { width:22px; height:22px } #play:hover:not(:disabled) { background:color-mix(in srgb,var(--rec) 20%,var(--paper)) }

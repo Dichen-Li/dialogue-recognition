@@ -39,12 +39,12 @@
   <main id="home">
     <header class="bar">
       <div class="heading"><h1>Dialogue Recognition</h1><p id="total"></p></div>
-      <div class="field"><svg><use href="#i-search"/></svg><input type="search" id="find" placeholder="Search all recordings" aria-label="Search all recordings"></div>
       <label class="icon" id="sortBox" title="Sort"><svg><use href="#i-sort"/></svg><select id="sort" aria-label="Sort recordings">
         <option value="newest">Newest First</option><option value="oldest">Oldest First</option><option value="name">Name</option><option value="longest">Longest First</option>
       </select></label>
-      <button id="wordsButton" aria-label="Vocabulary" title="Vocabulary" aria-expanded="false" aria-controls="vocab"><svg><use href="#i-words"/></svg><span>Vocabulary</span></button>
+      <button id="wordsButton" class="icon" aria-label="Vocabulary" title="Vocabulary" aria-expanded="false" aria-controls="vocab"><svg><use href="#i-words"/></svg></button>
       <button id="pick" hidden>Select</button>
+      <div class="field search"><svg><use href="#i-search"/></svg><input type="search" id="find" placeholder="Search all recordings" aria-label="Search all recordings"></div>
       <button class="primary" id="import"><svg><use href="#i-plus"/></svg>Import</button>
     </header>
     <div id="shelf"><div>
@@ -61,17 +61,19 @@
       <p>Press the red button to start. Audio or video files of any length work too. Everything stays on this Mac.</p>
       <button id="choose">Choose files</button>
     </section>
-    <p id="hint">Drop files anywhere to import. A recording that already has subtitles, in the same file or beside it, opens without transcribing.</p>
     </div></div>
     <input hidden id="files" type="file" multiple accept="audio/*,video/*,.html,.srt,.vtt,.m4a,.mkv,.flac,.webm,.opus,.wav,.mp3,.mp4,.mov">
-    <button id="record" aria-label="New recording" title="New recording"><i></i></button>
-    <div id="picker" role="toolbar" aria-label="Selected recordings" hidden>
-      <span id="picked" role="status"></span>
-      <button id="pickAll">Select all</button>
-      <button id="pickSave"><svg><use href="#i-export"/></svg>Save…</button>
-      <button id="pickTrash"><svg><use href="#i-trash"/></svg>Move to Trash</button>
-      <button id="pickStop" hidden>Stop</button>
-    </div>
+    <footer class="foot">
+      <p id="hint">Drop files anywhere to import. A recording that already has subtitles, in the same file or beside it, opens without transcribing.</p>
+      <div id="picker" role="toolbar" aria-label="Selected recordings" hidden>
+        <span id="picked" role="status"></span>
+        <button id="pickAll">Select all</button>
+        <button id="pickSave"><svg><use href="#i-export"/></svg>Save…</button>
+        <button id="pickTrash"><svg><use href="#i-trash"/></svg>Move to Trash</button>
+        <button id="pickStop" hidden>Stop</button>
+      </div>
+      <button id="record" aria-label="New recording" title="New recording"><i></i></button>
+    </footer>
   </main>
   <main id="recorder" hidden>
     <header>
@@ -126,7 +128,7 @@
       </section>
       <button id="follow" hidden>Back to playback</button>
     </div>
-    <footer class="player" aria-label="Playback">
+    <footer class="foot player" aria-label="Playback">
       <audio id="audio" preload="metadata"></audio>
       <button id="rewind" class="icon" aria-label="Back 5 seconds" title="Back 5 seconds (←)"><svg><use href="#i-rewind"/></svg></button>
       <button id="play" aria-label="Play" title="Play or pause (Space)"><svg><use href="#i-play"/></svg></button>

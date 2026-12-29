@@ -75,6 +75,7 @@ async function startRecording() {
   } finally { $('record').disabled = false; $('record').classList.remove('starting'); }
   clearTimeout(timer);
   generation++;   // A change of screens that is still under way must not come back over this one.
+  settle();
   $('error').hidden = true;
   $('home').hidden = $('reader').hidden = true;
   $('recorder').hidden = false;
