@@ -1,31 +1,34 @@
 // Draws the app icon at the sizes iconutil needs: icon.swift <out.iconset>
-// Two people talking: one bubble holds the sound, the other the text it becomes.
+// Two people talking: one bubble holds the sound, the other the text it becomes. Flat colours only:
+// green stands for the text, a little red for the recording.
 import AppKit
 import SwiftUI
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
 }
+let black = color(0x1c1c1e), white = color(0xffffff), green = color(0x0f9d86), red = color(0xff3b30)
+
 func rounded(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
     RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect).cgPath
 }
+func outline(_ path: CGPath, _ width: CGFloat) -> CGPath {
+    path.union(path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 1))
+}
 
-/// A bubble whose tail leaves the bottom corner on the speaker's side.
+/// A rounded rectangle with a small tail of its own under the speaker's side.
 func bubble(_ r: CGRect, tailOnLeft: Bool) -> CGPath {
-    let tail = CGMutablePath()
-    let x = tailOnLeft ? r.minX : r.maxX, d: CGFloat = tailOnLeft ? 1 : -1
-    tail.move(to: CGPoint(x: x, y: r.minY + 150))
-    tail.addLine(to: CGPoint(x: x, y: r.minY - 34))
-    tail.addQuadCurve(to: CGPoint(x: x + d * 26, y: r.minY - 46), control: CGPoint(x: x, y: r.minY - 62))
-    tail.addCurve(to: CGPoint(x: x + d * 176, y: r.minY), control1: CGPoint(x: x + d * 62, y: r.minY - 14), control2: CGPoint(x: x + d * 112, y: r.minY))
-    tail.addLine(to: CGPoint(x: x + d * 176, y: r.minY + 150))
+    let tail = CGMutablePath(), x = tailOnLeft ? r.minX : r.maxX, d: CGFloat = tailOnLeft ? 1 : -1
+    tail.move(to: CGPoint(x: x + d * 84, y: r.minY + 20))
+    tail.addLine(to: CGPoint(x: x + d * 84, y: r.minY - 42))
+    tail.addLine(to: CGPoint(x: x + d * 164, y: r.minY + 20))
     tail.closeSubpath()
-    return rounded(r, 104).union(tail)
+    return rounded(r, 92).union(outline(tail, 18))
 }
 
 /// "文" as an outline, fitted by height and centred on a point.
-func glyph(_ height: CGFloat, center: CGPoint) -> CGPath {
-    let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 400, nil)
+func glyph(_ height: CGFloat, center: CGPoint, font name: String) -> CGPath {
+    let font = CTFontCreateWithName(name as CFString, 400, nil)
     var letters = Array("文".utf16), glyphs = [CGGlyph(0)]
     CTFontGetGlyphsForCharacters(font, &letters, &glyphs, 1)
     let path = CTFontCreatePathForGlyph(font, glyphs[0], nil)!, box = path.boundingBoxOfPath
@@ -34,59 +37,31 @@ func glyph(_ height: CGFloat, center: CGPoint) -> CGPath {
     return path.copy(using: &fit)!
 }
 
-func draw(_ c: CGContext) {
-    func fill(_ path: CGPath, _ top: CGColor, _ bottom: CGColor) {
-        let box = path.boundingBoxOfPath
-        c.saveGState()
+func draw(_ c: CGContext, small: Bool) {
+    func fill(_ path: CGPath, _ color: CGColor) {
         c.addPath(path)
-        c.clip()
-        c.drawLinearGradient(CGGradient(colorsSpace: nil, colors: [top, bottom] as CFArray, locations: nil)!,
-                             start: CGPoint(x: 0, y: box.maxY), end: CGPoint(x: 0, y: box.minY), options: [])
-        c.restoreGState()
+        c.setFillColor(color)
+        c.fillPath()
     }
-    /// A hairline of light along the upper edge, as on a physical key.
-    func shine(_ path: CGPath, _ alpha: CGFloat) {
-        c.saveGState()
-        c.addPath(path)
-        c.clip()
-        c.addPath(path.copy(strokingWithWidth: 7, lineCap: .round, lineJoin: .round, miterLimit: 1))
-        c.clip()
-        let box = path.boundingBoxOfPath
-        c.drawLinearGradient(CGGradient(colorsSpace: nil, colors: [color(0xffffff, alpha), color(0xffffff, 0)] as CFArray, locations: nil)!,
-                             start: CGPoint(x: 0, y: box.maxY), end: CGPoint(x: 0, y: box.midY), options: [])
-        c.restoreGState()
-    }
-
-    let plate = rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 186)
     c.saveGState()
     c.setShadow(offset: CGSize(width: 0, height: -10 * c.ctm.a), blur: 22 * c.ctm.a, color: color(0, 0.28))
-    c.addPath(plate)
-    c.setFillColor(color(0x14201f))
-    c.fillPath()
+    fill(rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 186), black)
     c.restoreGState()
-    fill(plate, color(0x2b3a39), color(0x0e1716))
-    shine(plate, 0.30)
 
-    let sound = bubble(CGRect(x: 186, y: 506, width: 436, height: 320), tailOnLeft: true)
-    let words = bubble(CGRect(x: 402, y: 246, width: 436, height: 320), tailOnLeft: false)
-    fill(sound, color(0x4fe0c4), color(0x0f9a86))
-    shine(sound, 0.55)
-    c.setFillColor(color(0xffffff))
-    for (i, h) in [CGFloat(60), 128, 204, 104, 164, 72].enumerated() {
-        let x = 275 + CGFloat(i) * 46
-        c.addPath(rounded(CGRect(x: x, y: 676 - h / 2, width: 28, height: h), 14))
+    let sound = bubble(CGRect(x: 188, y: 514, width: 430, height: 296), tailOnLeft: true)
+    let words = bubble(CGRect(x: 406, y: 242, width: 430, height: 296), tailOnLeft: false)
+    fill(sound.subtracting(outline(words, small ? 48 : 36)), white)   // The gap keeps the two bubbles apart.
+    fill(words, green)
+
+    // Fine lines blur away in the Finder's small sizes, so those get fewer and thicker ones.
+    let heights: [CGFloat] = small ? [70, 130, 190, 120, 60] : [22, 54, 34, 92, 64, 140, 196, 116, 164, 80, 126, 56, 88, 40, 24]
+    let thick: CGFloat = small ? 32 : 10, pitch: CGFloat = small ? 64 : 23, recorded = small ? 3 : 10
+    for (i, h) in heights.enumerated() {
+        let x = 403 + (CGFloat(i) - CGFloat(heights.count - 1) / 2) * pitch
+        fill(CGPath(roundedRect: CGRect(x: x - thick / 2, y: 684 - h / 2, width: thick, height: h), cornerWidth: thick / 2, cornerHeight: thick / 2, transform: nil),
+             i < recorded ? black : red)
     }
-    c.fillPath()
-
-    // The gap keeps the two bubbles apart at every size.
-    c.saveGState()
-    c.addPath(sound.intersection(words.copy(strokingWithWidth: 40, lineCap: .round, lineJoin: .round, miterLimit: 1).union(words)))
-    c.clip()
-    fill(plate, color(0x2b3a39), color(0x0e1716))
-    c.restoreGState()
-    fill(words, color(0xffffff), color(0xdfe9e7))
-    let text = glyph(220, center: CGPoint(x: 620, y: 407))
-    fill(text, color(0x17403a), color(0x0b2b27))
+    fill(glyph(small ? 216 : 200, center: CGPoint(x: 621, y: 390), font: small ? "PingFangSC-Semibold" : "PingFangSC-Regular"), white)
 }
 
 let folder = CommandLine.arguments[1]
@@ -96,7 +71,7 @@ for points in [16, 32, 128, 256, 512] {
         let c = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.scaleBy(x: CGFloat(side) / 1024, y: CGFloat(side) / 1024)
-        draw(c)
+        draw(c, small: points <= 32)
         let name = "icon_\(points)x\(points)" + (scale == 2 ? "@2x" : "") + ".png"
         try! NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
             .write(to: URL(fileURLWithPath: folder + "/" + name))
