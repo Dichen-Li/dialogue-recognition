@@ -1,13 +1,15 @@
 // Dialogue Recognition: a window around the local server. The page and all logic live in ../app; install.sh puts them in this bundle.
 import AppKit
+import AVFoundation
 import UniformTypeIdentifiers
 import WebKit
 
 // "--self-test [folder]" checks the launch and, given an empty folder, saves one listening file there.
 let selfTest = CommandLine.arguments.contains("--self-test")
 let testFolder = CommandLine.arguments.last.flatMap { selfTest && $0.hasPrefix("/") && CommandLine.arguments.count > 2 ? URL(fileURLWithPath: $0) : nil }
+let testSound = selfTest ? ProcessInfo.processInfo.environment["TRANSCRIBER_TEST_SOUND"].map { URL(fileURLWithPath: $0) } : nil
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
     var window: NSWindow!
     var web: WKWebView!
     let note = NSTextField(labelWithString: "Starting…")
@@ -28,6 +30,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.inactiveSchedulingPolicy = .none
+        for name in ["recorder", "files"] { config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: name) }
+        config.userContentController.addUserScript(WKUserScript(source: symbols(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -162,7 +166,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if code != NSURLErrorCancelled && code != 102 { failed() }
     }
 
-    func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
+    func webViewWebContentProcessDidTerminate(_ web: WKWebView) { silence(); web.reload() }
 
     func inside(_ url: URL?) -> Bool {
         guard let url, let base else { return false }
@@ -181,6 +185,104 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                  decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
         let head = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
         decisionHandler(head.hasPrefix("attachment") ? .download : .allow)
+    }
+
+    /// The page's icons as the system draws them. They are made on this Mac each time and not kept with the app;
+    /// a browser shows the page's own drawings instead.
+    func symbols() -> String {
+        let names = ["back": "chevron.left", "up": "chevron.up", "down": "chevron.down", "search": "magnifyingglass", "plus": "plus", "close": "xmark",
+                     "trash": "trash", "pencil": "pencil", "export": "square.and.arrow.up", "info": "info.circle", "filter": "line.3.horizontal.decrease",
+                     "sound": "speaker.wave.2.fill", "split": "arrow.triangle.branch", "retry": "arrow.clockwise", "words": "character.book.closed",
+                     "play": "play.fill", "pause": "pause.fill", "mic": "mic.fill", "rewind": "gobackward.5", "forward": "goforward.5",
+                     "wave": "waveform", "check": "checkmark"]
+        let side = 128.0
+        var css = ""
+        for (name, symbol) in names.sorted(by: { $0.key < $1.key }) {
+            guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: side * 0.74, weight: name == "check" ? .bold : name == "wave" ? .light : .medium)),
+                  let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(side), pixelsHigh: Int(side), bitsPerSample: 8, samplesPerPixel: 4,
+                                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
+            let fit = min(1, side / max(image.size.width, image.size.height)), size = NSSize(width: image.size.width * fit, height: image.size.height * fit)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            image.draw(in: NSRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+            NSGraphicsContext.restoreGraphicsState()
+            guard let data = bitmap.representation(using: .png, properties: [:]) else { continue }
+            css += "svg:has(>use[href=\"#i-\(name)\"]){background:currentColor;-webkit-mask:url(data:image/png;base64,\(data.base64EncodedString())) center/contain no-repeat}"
+                + "svg>use[href=\"#i-\(name)\"]{display:none}"
+        }
+        return "{const s=new CSSStyleSheet();s.replaceSync('\(css)');document.adoptedStyleSheets=[...document.adoptedStyleSheets,s]}"
+    }
+
+    // MARK: Recording
+
+    var microphone: Microphone?, wave: WaveView?, feed: Timer?
+    /// True from the start of a recording to its end, pauses included.
+    var recording: Bool { microphone != nil }
+
+    /// The page asks here for the microphone; it receives the sound and only says where the waveform goes.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+        guard inside(message.frameInfo.request.url), let ask = message.body as? [String: Any] else { return replyHandler(nil, "Not allowed") }
+        if message.name == "files" { return saveSeveral(ask, replyHandler) }
+        switch ask["do"] as? String {
+        case "start":
+            if let testSound { return record(testSound, replyHandler) }
+            if selfTest { return replyHandler(nil, "The self-test never uses the microphone") }
+            AVCaptureDevice.requestAccess(for: .audio) { allowed in
+                DispatchQueue.main.async { allowed ? self.record(nil, replyHandler) : replyHandler(nil, "NotAllowed") }
+            }
+        case "place":
+            let zoom = web.pageZoom, at = ["x", "y", "width", "height", "split"].map { (ask[$0] as? Double ?? 0) * zoom }
+            wave?.split = at[4].rounded()
+            wave?.zoom = zoom
+            wave?.frame = web.backingAlignedRect(NSRect(x: at[0], y: web.isFlipped ? at[1] : web.bounds.height - at[1] - at[3], width: at[2], height: at[3]), options: .alignAllEdgesNearest)
+            replyHandler(nil, nil)
+        case "again":
+            do { try microphone?.again(); replyHandler(nil, nil) } catch { replyHandler(nil, "NotFound") }
+        case "pause":
+            microphone?.pause(ask["on"] as? Bool ?? true)
+            pass()
+            replyHandler(nil, nil)
+        case "stop":
+            pass()
+            silence()
+            replyHandler(nil, nil)
+        default: replyHandler(nil, "Unknown request")
+        }
+    }
+
+    func record(_ test: URL?, _ reply: @MainActor (Any?, String?) -> Void) {
+        silence()
+        let source = Microphone()
+        do { try source.start(test: test) } catch { return reply(nil, "NotFound") }
+        source.lost = { [weak self] in self?.web.evaluateJavaScript("microphoneLost()") }
+        microphone = source
+        let view = WaveView(source)
+        web.addSubview(view)
+        wave = view
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.pass() }
+        RunLoop.main.add(timer, forMode: .common)
+        feed = timer
+        reply(["rate": Int(Microphone.rate), "device": source.device], nil)
+    }
+
+    /// Hands the newest sound to the page, which stores it. A slow page delays nothing here.
+    func pass() {
+        guard let microphone else { return }
+        let meter = microphone.read()
+        if !meter.paused, CACurrentMediaTime() - meter.arrived > 3 { microphone.pause(true); microphone.lost() }
+        let sound = microphone.drain()
+        guard !sound.isEmpty else { return }
+        web.evaluateJavaScript("receive('\(sound.base64EncodedString())')")
+    }
+
+    func silence() {
+        feed?.invalidate()
+        microphone?.stop()
+        wave?.removeFromSuperview()
+        microphone = nil
+        wave = nil
     }
 
     func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
@@ -276,6 +378,71 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         _ = ask("Could not save", error.localizedDescription, ["OK"])
     }
 
+    // MARK: Saving several recordings into one folder
+
+    var folder: URL?, together: [URL] = []
+
+    func saveSeveral(_ ask: [String: Any], _ reply: @escaping @MainActor (Any?, String?) -> Void) {
+        switch ask["do"] as? String {
+        case "folder":
+            together = []
+            if let testFolder { folder = testFolder; return reply(true, nil) }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.message = "Choose a folder for the files"
+            panel.prompt = "Save Here"
+            panel.beginSheetModal(for: window) { answer in
+                self.folder = answer == .OK ? panel.url : nil
+                reply(self.folder != nil, nil)
+            }
+        case "save":
+            guard let folder, let link = ask["link"] as? String, let url = URL(string: link, relativeTo: base), inside(url.absoluteURL) else { return reply(nil, "Not allowed") }
+            URLSession.shared.downloadTask(with: URLRequest(url: url, timeoutInterval: 3600)) { file, response, error in
+                // The file is only there until this block ends.
+                let result = Result { () throws -> URL in
+                    guard let file, (response as? HTTPURLResponse)?.statusCode == 200 else { throw error ?? CocoaError(.fileReadUnknown) }
+                    return try self.place(file, in: folder, named: response?.suggestedFilename ?? "Recording")
+                }
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let url): self.together.append(url); reply(url.lastPathComponent, nil)
+                    case .failure(let error): reply(nil, error.localizedDescription)
+                    }
+                }
+            }.resume()
+        case "done":
+            reply(nil, nil)
+            guard let folder, !together.isEmpty, !selfTest else { return }
+            let count = together.count == 1 ? "“\(together[0].lastPathComponent)”" : "\(together.count) files"
+            if self.ask("Saved \(count) to “\(folder.lastPathComponent)”", "", ["OK", "Show in Finder"]) == 1 {
+                NSWorkspace.shared.activateFileViewerSelecting(together)
+            }
+        default: reply(nil, "Unknown request")
+        }
+    }
+
+    /// Never replaces a file: a second one of the same name gets a number, as in Finder.
+    nonisolated func place(_ file: URL, in folder: URL, named name: String) throws -> URL {
+        let files = FileManager.default, plain = name.replacingOccurrences(of: "/", with: "-") as NSString
+        let part = folder.appendingPathComponent("." + UUID().uuidString + ".download")
+        do {
+            try files.moveItem(at: file, to: part)
+            for number in 1... {
+                let stem = plain.deletingPathExtension + (number > 1 ? " \(number)" : "")
+                let target = folder.appendingPathComponent(plain.pathExtension.isEmpty ? stem : stem + "." + plain.pathExtension)
+                if files.fileExists(atPath: target.path) { continue }
+                try files.moveItem(at: part, to: target)
+                return target
+            }
+        } catch {
+            try? files.removeItem(at: part)
+            throw error
+        }
+        throw CocoaError(.fileWriteUnknown)
+    }
+
     // MARK: Recordings opened from Finder
 
     func application(_ app: NSApplication, open urls: [URL]) {
@@ -306,6 +473,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         return true
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if recording { window.miniaturize(nil) }   // Recording goes on in the Dock.
+        return !recording
+    }
+
     func windowWillClose(_ notification: Notification) { web.evaluateJavaScript("audio.pause()") }
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
@@ -315,7 +487,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         URLSession.shared.dataTask(with: request) { data, _, _ in
             let reply = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
             DispatchQueue.main.async {
-                if reply?["busy"] as? Bool == true, !selfTest,
+                if reply?["recording"] as? Bool == true, !selfTest,
+                   self.ask("A recording is in progress", "Quitting ends it. What you recorded is kept, and transcribed the next time you open the app.", ["Quit", "Cancel"]) != 0 {
+                    return app.reply(toApplicationShouldTerminate: false)
+                }
+                if reply?["busy"] as? Bool == true, reply?["recording"] as? Bool != true, !selfTest,
                    self.ask("A recording is still being transcribed", "Quitting pauses it. It continues the next time you open the app.", ["Quit", "Cancel"]) != 0 {
                     return app.reply(toApplicationShouldTerminate: false)
                 }
@@ -334,10 +510,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     // MARK: Menus
 
-    @objc func importFiles() { window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('files').click()") }
+    @objc func newRecording() { window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('record').click()") }
+    @objc func importFiles() { if recording { return NSSound.beep() }; window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('files').click()") }
     @objc func showLibrary() { NSWorkspace.shared.open(library) }
     @objc func find() { web.evaluateJavaScript("focusSearch()") }
-    @objc func reloadPage() { web.reload() }
+    @objc func reloadPage() { if recording { NSSound.beep() } else { web.reload() } }
     @objc func zoomIn() { web.pageZoom = min(2, web.pageZoom + 0.1) }
     @objc func zoomOut() { web.pageZoom = max(0.7, web.pageZoom - 0.1) }
     @objc func zoomReset() { web.pageZoom = 1 }
@@ -359,7 +536,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         _ = add("Dialogue Recognition", [("About Dialogue Recognition", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("-", nil, ""),
                          ("Hide Dialogue Recognition", #selector(NSApplication.hide(_:)), "h"), ("-", nil, ""),
                          ("Quit Dialogue Recognition", #selector(NSApplication.terminate(_:)), "q")])
-        _ = add("File", [("Import…", #selector(importFiles), "o"), ("Show Library in Finder", #selector(showLibrary), ""), ("-", nil, ""),
+        _ = add("File", [("New Recording", #selector(newRecording), "n"), ("Import…", #selector(importFiles), "o"), ("Show Library in Finder", #selector(showLibrary), ""), ("-", nil, ""),
                        ("Close Window", #selector(NSWindow.performClose(_:)), "w")])
         _ = add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("-", nil, ""),
                        ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
@@ -375,12 +552,45 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     func check() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            let script = "JSON.stringify({page: !!document.getElementById('choose'), rows: document.querySelectorAll('.job').length, search: typeof focusSearch, m4a: document.createElement('audio').canPlayType('audio/mp4')})"
+            let script = "JSON.stringify({page: !!document.getElementById('choose'), rows: document.querySelectorAll('.job').length, search: typeof focusSearch, mic: !!(window.webkit && webkit.messageHandlers.recorder), m4a: document.createElement('audio').canPlayType('audio/mp4')})"
             self.web.evaluateJavaScript(script) { value, error in
                 self.report = ["url": self.base?.absoluteString ?? "", "page": value ?? "\(String(describing: error))",
                                "ownServer": self.server?.isRunning ?? false]
+                if testSound != nil { return self.checkRecording() }
                 if testFolder == nil { return self.finish(self.report) }
                 self.web.evaluateJavaScript("location.hash = document.querySelector('.job').dataset.job; setTimeout(() => document.querySelector('#export a').click(), 1500)")
+            }
+        }
+    }
+
+    /// Records the test sound for a while and reports how steadily the waveform was drawn.
+    func checkRecording() {
+        web.evaluateJavaScript("$('record').click()")
+        // The page hangs for three seconds, then there is a pause of two: the waveform must not notice the first.
+        for (at, script) in [(4.0, "{ const end = Date.now() + 3000; while (Date.now() < end); }"), (9.0, "pause(true)"), (11.0, "pause(false)")] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) { self.web.evaluateJavaScript(script) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+            guard let wave = self.wave, let testFolder else { return self.finish(["error": "no recording"]) }
+            let gaps = wave.gaps.sorted(), behind = wave.behind.sorted()
+            self.report["seconds"] = wave.microphone.read().seconds
+            self.report["frames"] = gaps.count
+            self.report["gapMedianMax"] = [gaps[gaps.count / 2], gaps.last!].map { ($0 * 10000).rounded() / 10 }
+            self.report["behindMedianMax"] = [behind[behind.count / 2], behind.last!].map { ($0 * 10000).rounded() / 10 }
+            if let picture = self.window.contentView!.bitmapImageRepForCachingDisplay(in: self.window.contentView!.bounds) {
+                self.web.takeSnapshot(with: nil) { page, _ in
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: picture)
+                    page?.draw(in: self.web.bounds)
+                    let at = wave.convert(wave.bounds, to: self.window.contentView!)
+                    if let part = wave.bitmapImageRepForCachingDisplay(in: wave.bounds) { wave.cacheDisplay(in: wave.bounds, to: part); part.draw(in: at, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil) }
+                    NSGraphicsContext.restoreGraphicsState()
+                    try? picture.representation(using: .png, properties: [:])?.write(to: testFolder.appendingPathComponent("recording.png"))
+                    self.web.callAsyncJavaScript("const before = [$('elapsed').textContent, $('draft').textContent.length, $('error').textContent].join('|'); await finishRecording(); return before + '|' + $('keep').open", in: nil, in: .page) { result in
+                        self.report["page"] = "\(result)"
+                        self.finish(self.report)
+                    }
+                }
             }
         }
     }

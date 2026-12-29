@@ -6,6 +6,7 @@
   <title>Dialogue Recognition</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/app.js"></script>
+  <script defer src="/static/record.js"></script>
 </head>
 <body>
   <svg hidden aria-hidden="true">
@@ -26,6 +27,9 @@
     <symbol id="i-words" viewBox="0 0 24 24"><path d="M12 7.2C10.3 6 7.8 5.5 4.5 5.5v12c3.3 0 5.8.5 7.5 1.7 1.7-1.2 4.2-1.7 7.5-1.7v-12c-3.3 0-5.8.5-7.5 1.7zm0 0v12"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path class="solid" d="M8 5.6v12.8a.8.8 0 0 0 1.2.7l10.3-6.4a.8.8 0 0 0 0-1.4L9.2 4.9a.8.8 0 0 0-1.2.7z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><path class="solid" d="M7.5 5h2.5a.7.7 0 0 1 .7.7v12.6a.7.7 0 0 1-.7.7H7.5a.7.7 0 0 1-.7-.7V5.7a.7.7 0 0 1 .7-.7zm6.5 0h2.5a.7.7 0 0 1 .7.7v12.6a.7.7 0 0 1-.7.7H14a.7.7 0 0 1-.7-.7V5.7A.7.7 0 0 1 14 5z"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3.5 10.5v3m3.4-6v9m3.4-12.5v16m3.4-13v10m3.4-7.5v5m3.4-3.5v2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 4a2.8 2.8 0 0 0-2.8 2.8v4.9a2.8 2.8 0 0 0 5.6 0V6.8A2.8 2.8 0 0 0 12 4zM5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7V21"/></symbol>
     <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M4.5 4.5v4.3h4.3M4.9 8.6A8 8 0 1 1 4 12.5"/><text x="12.2" y="15.6">5</text></symbol>
     <symbol id="i-forward" viewBox="0 0 24 24"><path d="M19.5 4.5v4.3h-4.3m3.9-.2A8 8 0 1 0 20 12.5"/><text x="11.8" y="15.6">5</text></symbol>
   </svg>
@@ -35,6 +39,7 @@
       <h1>Recordings <span id="total"></span></h1>
       <div class="field"><svg><use href="#i-search"/></svg><input type="search" id="find" placeholder="Search all recordings" aria-label="Search all recordings"></div>
       <button id="wordsButton" aria-expanded="false" aria-controls="vocab"><svg><use href="#i-words"/></svg>Vocabulary</button>
+      <button id="pick" hidden>Select</button>
       <button class="primary" id="import"><svg><use href="#i-plus"/></svg>Import</button>
     </header>
     <section id="vocab" hidden>
@@ -45,13 +50,35 @@
     <div id="found" hidden aria-live="polite"></div>
     <div id="jobs" class="panel"></div>
     <section id="drop" hidden>
-      <svg><use href="#i-export"/></svg>
-      <h2>Drop recordings here</h2>
-      <p>Audio or video, several hours long is fine. Everything stays on this Mac.</p>
-      <button class="primary" id="choose">Choose files</button>
+      <svg><use href="#i-wave"/></svg>
+      <h2>Record, or drop a recording here</h2>
+      <p>Press the red button to start. Audio or video files of any length work too. Everything stays on this Mac.</p>
+      <button id="choose">Choose files</button>
     </section>
     <p id="hint">Drop files anywhere to import. A recording that already has subtitles, in the same file or beside it, opens without transcribing.</p>
     <input hidden id="files" type="file" multiple accept="audio/*,video/*,.html,.srt,.vtt,.m4a,.mkv,.flac,.webm,.opus,.wav,.mp3,.mp4,.mov">
+    <button id="record" aria-label="New recording" title="New recording"><i></i></button>
+    <div id="picker" role="toolbar" aria-label="Selected recordings" hidden>
+      <span id="picked" role="status"></span>
+      <button id="pickAll">Select all</button>
+      <button id="pickSave"><svg><use href="#i-export"/></svg>Save…</button>
+      <button id="pickTrash"><svg><use href="#i-trash"/></svg>Move to Trash</button>
+      <button id="pickStop" hidden>Stop</button>
+    </div>
+  </main>
+  <main id="recorder" hidden>
+    <header>
+      <h1 id="takeTitle"></h1>
+      <p><span id="takeState" role="status"></span><span id="takeInfo"></span></p>
+    </header>
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <div id="elapsed" class="time">00:00.00</div>
+    <section id="live" tabindex="0" aria-label="Live text"><div id="draft" lang="zh-CN"></div></section>
+    <footer>
+      <button id="discard">Discard</button>
+      <button id="pause" title="Pause or resume (Space)"></button>
+      <button id="finish">Done</button>
+    </footer>
   </main>
   <main id="reader" hidden>
     <header class="toolbar">
@@ -96,7 +123,7 @@
       <button id="forward" class="icon" aria-label="Forward 5 seconds" title="Forward 5 seconds (→)"><svg><use href="#i-forward"/></svg></button>
       <span class="time" id="position">00:00:00</span>
       <div class="track">
-        <canvas id="map" height="8" aria-hidden="true"></canvas>
+        <canvas id="map" aria-hidden="true"></canvas>
         <input type="range" id="seek" aria-label="Position" min="0" max="1" step=".1" value="0">
       </div>
       <span class="time" id="duration"></span>
@@ -106,6 +133,24 @@
       </select>
     </footer>
   </main>
+  <dialog id="keep" aria-labelledby="keepTitle">
+    <form id="keepForm">
+      <h2 id="keepTitle">Save recording</h2>
+      <label for="keepName">Name</label><input id="keepName" maxlength="200" autocomplete="off">
+      <fieldset><legend>Format</legend><div id="formats" class="formats"></div></fieldset>
+      <progress id="keepBar" max="100" value="0" aria-label="Progress"></progress>
+      <p id="keepState" role="status"></p>
+      <div class="line"><button type="button" id="keepLater">Keep in library only</button><button class="primary" id="keepSave">Save…</button></div>
+    </form>
+  </dialog>
+  <dialog id="bulk" aria-labelledby="bulkTitle">
+    <form id="bulkForm">
+      <h2 id="bulkTitle"></h2>
+      <fieldset><legend>Format</legend><div id="bulkFormats" class="formats"></div></fieldset>
+      <p>They are saved into one folder. Files already there are never replaced.</p>
+      <div class="line"><button type="button" id="bulkCancel">Cancel</button><button class="primary" id="bulkSave"></button></div>
+    </form>
+  </dialog>
   <dialog id="editor" aria-labelledby="editTitle">
     <form id="editForm">
       <h2 id="editTitle">Edit passage</h2>

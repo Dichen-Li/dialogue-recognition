@@ -46,7 +46,7 @@ done < models.txt
 say "Building the app"
 app="build/$name.app"
 rm -rf $app build/icon.iconset; mkdir -p $app/Contents/{MacOS,Resources} build/icon.iconset
-swiftc -target arm64-apple-macosx14.0 -O -o $app/Contents/MacOS/transcriber macapp/main.swift
+swiftc -target arm64-apple-macosx14.0 -O -o $app/Contents/MacOS/transcriber macapp/main.swift macapp/record.swift
 swiftc -target arm64-apple-macosx14.0 -o build/icon macapp/icon.swift
 build/icon build/icon.iconset
 iconutil -c icns -o $app/Contents/Resources/AppIcon.icns build/icon.iconset

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import soundfile as sf
 
-from app import engine as e
+from app import engine as e, record
 
 
 def row(a, b, text="你好", local="S01"):
@@ -238,6 +238,33 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(json.loads(result)["segments"][0]["speaker"], "S1")
             self.assertFalse((job / "audio.wav").exists())
             self.assertEqual(json.loads((job / "progress.json").read_text())["state"], "done")
+
+
+class RecordingTests(unittest.TestCase):
+    def test_raw_sound_becomes_an_ordinary_file(self):
+        with TemporaryDirectory() as temp:
+            job = Path(temp)
+            wave = (np.sin(np.arange(48000 * 3) / 20) * 9000).astype("<i2")
+            (job / "take.pcm").write_bytes(wave.tobytes())
+            source = e.settle(job, 48000)
+            self.assertEqual([p.name for p in job.iterdir()], ["source.m4a"])
+            self.assertAlmostEqual(e.decode(source, lambda *_: None), 3, delta=.1)
+            (job / "take.pcm").write_bytes(b"\0" * 100)
+            with self.assertRaisesRegex(e.JobError, "Nothing"):
+                e.settle(job, 48000)
+
+    def test_live_text_is_cut_at_pauses(self):
+        talk, hush = [-25.] * 10, [-70.] * 10
+        cut = lambda *parts: record.divide(np.array(sum(parts, [])), -50)
+        self.assertEqual(cut(hush, hush), (None, None))
+        self.assertEqual(cut(hush, talk), (7, None))
+        # A pause of 1 s is too early after 1 s of speech, but ends a longer sentence.
+        self.assertEqual(cut(talk, hush), (0, None))
+        self.assertEqual(cut(talk, hush, hush), (0, 13))
+        self.assertEqual(cut(talk * 5, hush, talk), (0, 53))
+        # Speech without any pause is cut at its quietest point.
+        first, at = cut(talk * 16, [-40.] * 3, talk * 6)
+        self.assertEqual((first, at), (0, 161))
 
 
 if __name__ == "__main__":

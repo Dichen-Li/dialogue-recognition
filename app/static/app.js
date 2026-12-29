@@ -52,7 +52,7 @@ $('error').lastElementChild.onclick = () => $('error').hidden = true;
 function remembered(id) { return Number(localStorage.getItem('at-' + id)) || 0; }
 
 let timer, listRequest = 0, listed = '';
-const labels = {queued:'Waiting', running:'Transcribing', done:'Done', canceled:'Canceled',
+const labels = {recording:'Recording', queued:'Waiting', running:'Transcribing', done:'Done', canceled:'Canceled',
   error:'Failed', interrupted:'Interrupted'};
 function meter(percent) {
   const bar = node('progress');
@@ -68,6 +68,79 @@ function statusBlock(left, right, percent) {
   if (percent != null) box.append(meter(percent));
   return box;
 }
+// MARK: Waveforms: how loud, and in the colour of whoever speaks
+
+const waves = new Map();
+/** Measured once per recording by the server; the first time takes a moment for long ones. */
+async function wave(id, version) {
+  const key = id + version;
+  for (let i = 0; !waves.has(key) && i < 200; i++) {
+    const found = await api('/' + id + '/wave');
+    if (found.levels) waves.set(key,found);
+    else await new Promise(done => setTimeout(done,Math.min(150 * (i + 1),2000)));
+  }
+  return waves.get(key);
+}
+/** Who speaks most in each of `count` equal parts of a recording, or -1 where nobody does. */
+function speakers(spans, count) {
+  if (spans.who?.length === count) return spans.who;
+  const shares = Array.from({length:count},() => new Map());
+  for (const [start,end,who] of spans)
+    for (let i = Math.max(0,Math.floor(start * count)); i < count && i < end * count; i++) {
+      const share = Math.min(end * count,i + 1) - Math.max(start * count,i);
+      shares[i].set(who,(shares[i].get(who) || 0) + share);
+    }
+  return spans.who = shares.map(part => [...part].reduce((most,one) => one[1] > most[1] ? one : most,[-1,0])[0]);
+}
+/** Bars from the middle outwards. `tint` gets a bar's speaker and place, and returns [colour, strength]. */
+function drawBars(canvas, found, wide, high, thick, gap, tint) {
+  const ratio = devicePixelRatio, pen = canvas.getContext('2d'), count = Math.max(1,Math.floor((wide + gap) / (thick + gap)));
+  canvas.width = Math.round(wide * ratio);
+  canvas.height = Math.round(high * ratio);
+  pen.scale(ratio,ratio);
+  const levels = found?.levels || [], who = speakers(found?.spans || [],count), bars = [];
+  for (let i = 0; i < count; i++) {
+    const part = levels.slice(Math.floor(i * levels.length / count),Math.max(Math.floor((i + 1) * levels.length / count),Math.floor(i * levels.length / count) + 1));
+    bars.push(part.length ? part.reduce((a,b) => a + b,0) / part.length : 0);
+  }
+  // Averaging many hours into few bars flattens them, so use the full height again.
+  const low = Math.min(...bars), room = Math.max(Math.max(...bars) - low,20);
+  for (let i = 0; i < count; i++) {
+    const tall = levels.length ? Math.max(thick,((bars[i] - low) / room) ** 1.2 * high) : thick;
+    [pen.fillStyle,pen.globalAlpha] = tint(who[i],(i + .5) / count);
+    pen.beginPath();
+    pen.roundRect(i * (thick + gap),(high - tall) / 2,thick,tall,thick / 2);
+    pen.fill();
+  }
+}
+const colour = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
+const tone = n => colour('abcdef'[n % 6]);
+const watching = new IntersectionObserver(seen => {
+  for (const {target,isIntersecting} of seen) if (isIntersecting) { watching.unobserve(target); fillThumb(target); }
+});
+let measuring = Promise.resolve();
+function thumb(job) {
+  const canvas = node('canvas','thumb'), version = '|' + (job.people || []).join('|');
+  canvas.setAttribute('aria-hidden','true');
+  canvas.dataset.id = job.id;
+  canvas.dataset.version = version;
+  paintThumb(canvas);
+  if (job.progress.state === 'done' && !waves.has(job.id + version)) watching.observe(canvas);
+  return canvas;
+}
+function paintThumb(canvas) {
+  const found = waves.get(canvas.dataset.id + canvas.dataset.version), quiet = colour('line');
+  drawBars(canvas,found,116,34,1,1,who => [who < 0 ? quiet : tone(who),1]);
+}
+function fillThumb(canvas) {
+  measuring = measuring.then(async () => {
+    if (!canvas.isConnected) return;
+    await wave(canvas.dataset.id,canvas.dataset.version);
+    // The list may have been drawn again while waiting.
+    for (const el of document.querySelectorAll('.thumb')) if (el.dataset.id === canvas.dataset.id) paintThumb(el);
+  }).catch(() => {});
+}
+
 function row(title, subtitle, open) {
   const el = node('article','job'), info = node('div','job-info');
   info.append(open ? button(title,open,'name') : node('strong','name',title),node('p','',subtitle));
@@ -82,9 +155,11 @@ function jobRow(job) {
   if (done) detail = (job.people.length > 4 ? job.people.length + ' speakers' : job.people.join(', ')) +
     (heard > 5 ? ' · Listened to ' + clock(heard) : '');
   if (p.error) detail = p.error;
-  const el = row(job.title,detail,done && (() => location.hash = job.id));
+  const el = row(job.title,detail,!busy && p.state !== 'recording' && (e => openOrPick(e,job)));
   if (p.error) el.querySelector('p').className = 'problem';
   el.dataset.job = job.id;
+  el.prepend(node('span','tick'),thumb(job));
+  el.querySelector('.tick').append(icon('check'));
   const actions = node('div','line'), prefix = '/' + job.id;
   function action(name, label, path, method = 'POST') {
     return iconButton(name,label,async e => {
@@ -104,14 +179,135 @@ function jobRow(job) {
       p.state === 'running' ? Math.floor(p.percent || 0) + '%' : '';
     el.append(statusBlock(left,right,p.state === 'running' ? p.percent : null));
   } else el.append(statusBlock(labels[p.state],''));
-  if (busy) actions.append(action('close','Cancel','/cancel'));
+  if (p.state === 'recording') actions.append(action('close','End recording','/stop'));
+  else if (busy) actions.append(action('close','Cancel','/cancel'));
   else {
     if (!done) actions.append(action('retry','Resume','/resume'));
     actions.append(action('trash','Move to Trash','','DELETE'));
   }
   el.append(actions);
+  showPicked(el);
   return el;
 }
+
+// MARK: Several recordings at once
+
+let library = [], picking = false, lastPicked = null, bulk = null;
+const picked = new Set();
+const canPick = job => !['running','queued','recording'].includes(job.progress.state);
+const chosen = () => library.filter(job => picked.has(job.id));
+const several = n => n === 1 ? '1 recording' : n + ' recordings';
+function openOrPick(e, job) {
+  if (!picking && !e.metaKey && !e.shiftKey) { if (job.progress.state === 'done') location.hash = job.id; return; }
+  if (bulk) return;
+  if (!picking) pickMode(true);
+  const all = library.filter(canPick).map(j => j.id), from = all.indexOf(lastPicked), to = all.indexOf(job.id);
+  if (e.shiftKey && from >= 0) for (const id of all.slice(Math.min(from,to),Math.max(from,to) + 1)) picked.add(id);
+  else if (!picked.delete(job.id)) picked.add(job.id);
+  lastPicked = job.id;
+  showPicker();
+}
+function pickMode(on) {
+  picking = on;
+  picked.clear();
+  lastPicked = null;
+  $('home').classList.toggle('picking',on);
+  $('pick').textContent = on ? 'Done' : 'Select';
+  showPicker();
+}
+function showPicked(el) {
+  const name = el.querySelector('button.name'), on = picked.has(el.dataset.job);
+  el.classList.toggle('picked',on);
+  if (!name) return;
+  if (picking) { name.setAttribute('role','checkbox'); name.setAttribute('aria-checked',String(on)); }
+  else { name.removeAttribute('role'); name.removeAttribute('aria-checked'); }
+}
+function showPicker() {
+  const n = picked.size, all = library.filter(canPick).length, ready = chosen().filter(job => job.progress.state === 'done').length;
+  $('picker').hidden = !picking;
+  $('record').hidden = picking;
+  $('picked').textContent = bulk ? bulk.text : n ? n + ' selected' : 'Select recordings';
+  $('pickAll').textContent = n && n === all ? 'Select none' : 'Select all';
+  for (const id of ['pickAll','pickSave','pickTrash']) $(id).hidden = !!bulk;
+  $('pickStop').hidden = !bulk?.stoppable;
+  $('pick').disabled = !!bulk || !$('found').hidden;
+  $('pickSave').disabled = !ready;
+  $('pickTrash').disabled = !n;
+  document.querySelectorAll('#jobs .job').forEach(showPicked);
+}
+$('pick').onclick = () => pickMode(!picking);
+$('pickAll').onclick = () => {
+  const all = library.filter(canPick), full = picked.size === all.length;
+  picked.clear();
+  if (!full) for (const job of all) picked.add(job.id);
+  showPicker();
+};
+/** Does one thing to each recording in turn, and says which ones did not work. */
+async function each(jobs, verb, stoppable, work) {
+  const failed = [];
+  let reason;
+  bulk = {stoppable,stopped:false};
+  for (const [i,job] of jobs.entries()) {
+    if (bulk.stopped) break;
+    bulk.text = jobs.length > 1 ? `${verb} ${i + 1} of ${jobs.length}…` : verb + '…';
+    showPicker();
+    try { await work(job); }
+    catch (err) { failed.push(job.title); reason = err.message || err; }
+  }
+  const stopped = bulk.stopped;
+  bulk = null;
+  if (failed.length) fail(`${several(failed.length)} did not work: ${failed.slice(0,3).join(', ')}${failed.length > 3 ? '…' : ''}. ${reason}`);
+  if (failed.length || stopped) showPicker();
+  else pickMode(false);
+  await refresh();
+}
+$('pickStop').onclick = () => { if (bulk) { bulk.stopped = true; $('pickStop').disabled = true; } };
+$('pickTrash').onclick = async () => {
+  const jobs = chosen();
+  if (!jobs.length || bulk) return;
+  if (!confirm(jobs.length === 1 ? 'Move “' + jobs[0].title + '” and its transcript to the Trash?' :
+    `Move ${jobs.length} recordings and their transcripts to the Trash?`)) return;
+  await each(jobs,'Moving',false,job => api('/' + job.id,'DELETE'));
+};
+// In the app, the window asks for the folder and writes there; a browser puts files in its downloads folder.
+const files = window.webkit?.messageHandlers?.files;
+$('pickSave').onclick = () => {
+  const ready = chosen().filter(job => job.progress.state === 'done');
+  if (!ready.length || bulk) return;
+  $('bulkTitle').textContent = 'Save ' + several(ready.length);
+  $('bulkSave').textContent = files ? 'Choose folder…' : 'Save';
+  offerFormats($('bulkFormats'));
+  $('bulk').showModal();
+};
+$('bulkCancel').onclick = () => $('bulk').close();
+$('bulkForm').onsubmit = async e => {
+  e.preventDefault();
+  const format = $('bulkFormats').querySelector(':checked').value, ready = chosen().filter(job => job.progress.state === 'done');
+  localStorage.setItem('format',format);
+  $('bulk').close();
+  if (files && !await files.postMessage({do:'folder'})) return;
+  $('pickStop').disabled = false;
+  await each(ready,'Saving',true,async job => {
+    if (format === 'mp4') while (!(await api('/' + job.id + '/package','POST')).ready) if (bulk.stopped) return;
+    const link = '/api/jobs/' + job.id + '/' + linkFor(format);
+    if (files) return files.postMessage({do:'save',link});
+    const a = node('a');
+    a.href = link;
+    a.download = '';
+    a.click();
+    await new Promise(done => setTimeout(done,400));   // Browsers drop downloads that start together.
+  });
+  if (files) await files.postMessage({do:'done'});
+};
+document.addEventListener('keydown',e => {
+  if (!picking || $('home').hidden || bulk || document.querySelector('dialog[open]') || e.target.matches('input,textarea')) return;
+  if (e.key === 'Escape') pickMode(false);
+  else if (e.metaKey && e.key.toLowerCase() === 'a') { if (picked.size < library.filter(canPick).length) $('pickAll').click(); }
+  else if (e.key === 'Backspace' || e.key === 'Delete') $('pickTrash').click();
+  else return;
+  e.preventDefault();
+});
+
 async function refresh() {
   clearTimeout(timer);
   if ($('home').hidden) return;
@@ -121,6 +317,10 @@ async function refresh() {
     if (request !== listRequest || $('home').hidden) return;
     // Keep looking even when nothing is running: the command line adds recordings too.
     timer = setTimeout(refresh,jobs.some(job => ['queued','running'].includes(job.progress.state)) ? 1500 : 4000);
+    library = jobs;
+    for (const id of picked) if (!jobs.some(job => job.id === id && canPick(job))) picked.delete(id);
+    if (picking && !jobs.length) pickMode(false);
+    $('pick').hidden = !jobs.length;
     const state = JSON.stringify(jobs);
     if (state === listed && $('jobs').children.length === jobs.length) return;
     listed = state;
@@ -130,6 +330,7 @@ async function refresh() {
     const focused = document.activeElement;
     const rowId = focused.closest('[data-job]')?.dataset.job;
     $('jobs').replaceChildren(...jobs.map(jobRow));
+    showPicker();
     if (rowId) {
       const previous = Array.from($('jobs').children).find(el => el.dataset.job === rowId);
       const buttons = Array.from(previous?.querySelectorAll('button') || []);
@@ -227,6 +428,8 @@ async function findAll() {
   $('found').hidden = !q;
   $('jobs').hidden = !!q;
   $('hint').hidden = !!q || !$('jobs').childElementCount;
+  if (q && picking && !bulk) pickMode(false);
+  $('pick').disabled = !!q || !!bulk;
   if (!q) return;
   try {
     const groups = await api('/api/search?q=' + encodeURIComponent(q));
@@ -248,7 +451,7 @@ async function findAll() {
 }
 $('find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(findAll,200); };
 
-let wanted = '';
+let wanted = '', exportNext = '';
 const audio = $('audio'), scrollBox = $('scroll');
 let created, data, path, people, segments, lines, active = -1, following = true, sampleEnd = null;
 let saves = Promise.resolve(), generation = 0;
@@ -259,6 +462,7 @@ function showHome() {
 $('back').onclick = showHome;
 window.onhashchange = navigate;
 async function navigate() {
+  if (take) return;   // Leaving would cut off the recording on screen.
   const token = ++generation;
   const [id,spot] = location.hash.slice(1).split('@');
   clearTimeout(timer);
@@ -326,6 +530,7 @@ async function navigate() {
       }
       a.href = '/api/jobs' + path + '/' + link;
       a.download = '';
+      a.dataset.link = link;
       a.onclick = async e => {
         e.preventDefault();
         $('export').open = false;
@@ -339,6 +544,7 @@ async function navigate() {
     scrollBox.scrollTop = 0;
     follow(true);
     scrollBox.focus({preventScroll:true});
+    wave(id,'').then(() => { if (token === generation) drawMap(); }).catch(() => {});
     const target = data.segments[spot];
     let begin = target ? target.start : remembered(id);
     if (begin < 5 && !target || begin > data.duration - 5) begin = 0;
@@ -352,6 +558,8 @@ async function navigate() {
       else segments[spot].scrollIntoView({block:'center'});
       follow(true);
     }
+    if (exportNext) $('export').querySelector(`[data-link="${exportNext}"]`).click();
+    exportNext = '';
   } catch (err) {
     if (token === generation) { showHome(); fail(err); }
   }
@@ -476,19 +684,22 @@ function personCard(person) {
 
 // A strip above the slider shows who speaks when.
 function drawMap() {
-  const map = $('map'), wide = Math.round(map.clientWidth * devicePixelRatio);
+  const map = $('map'), wide = map.clientWidth;
   if (!data || !wide) return;
-  map.width = wide;
-  const pen = map.getContext('2d'), colors = new Map();
-  for (const person of people.values()) for (const id of person.ids)
-    colors.set(id,only === null || only === person.name ? getComputedStyle(document.documentElement).getPropertyValue('--' + 'abcdef'[person.tone.slice(4)]) : 'transparent');
-  for (const s of data.segments) {
-    pen.fillStyle = colors.get(s.speaker);
-    pen.fillRect(s.start / data.duration * wide,0,Math.max(1,(s.end - s.start) / data.duration * wide),map.height);
+  const tones = new Map(), quiet = colour('line'), order = Array.from(people.values());
+  order.forEach((person,i) => tones.set(i,only === null || only === person.name ? tone(person.tone.slice(4)) : quiet));
+  if (mapped.data !== data) {
+    // Edits change who speaks when, so take that from the page and only the loudness from the server.
+    const numbers = new Map(order.flatMap((person,i) => person.ids.map(id => [id,i])));
+    mapped = {data,spans:data.segments.map(s => [s.start / data.duration,s.end / data.duration,numbers.get(s.speaker)])};
   }
+  const done = audio.currentTime / data.duration;
+  drawBars(map,{levels:waves.get(path.slice(1))?.levels,spans:mapped.spans},wide,map.clientHeight,1,1,
+    (who,at) => [who < 0 ? quiet : tones.get(who),at <= done || who < 0 ? 1 : .5]);
 }
+let mapped = {};
 new ResizeObserver(drawMap).observe($('map'));
-matchMedia('(prefers-color-scheme:dark)').addEventListener('change',drawMap);
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',() => { drawMap(); document.querySelectorAll('.thumb').forEach(paintThumb); });
 
 function drawText() {
   const filter = $('uncertain').checked;
@@ -662,7 +873,7 @@ function updatePosition(auto) {
   if (sampleEnd !== null && t >= sampleEnd) { audio.pause(); sampleEnd = null; }
   $('position').textContent = clock(t);
   $('seek').value = t;
-  $('seek').style.setProperty('--done',100 * t / data.duration + '%');
+  drawMap();
   const i = nearest(t), s = data.segments[i];
   const current = s && t >= s.start && t < s.end ? i : -1;
   if (current === active) return;
@@ -732,4 +943,3 @@ document.addEventListener('keydown',e => {
     skip(e.key === 'ArrowLeft' ? -5 : 5);
   } else if (['PageUp','PageDown','Home','End','ArrowUp','ArrowDown'].includes(e.key)) follow(false);
 });
-navigate();

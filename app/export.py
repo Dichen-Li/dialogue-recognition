@@ -76,6 +76,21 @@ def prepare(result, edits):
                 paragraphs=paragraphs, warnings=warnings)
 
 
+def spans(result):
+    """Who speaks when: [start, end, number of the person], both times as parts of the whole."""
+    order, whole = {}, result["duration"] or 1
+    for speaker in result["speakers"]:
+        order.setdefault(speaker["name"], len(order))
+    names, out = {s["id"]: order[s["name"]] for s in result["speakers"]}, []
+    for s in result["segments"]:
+        who, start, end = names[s["speaker"]], round(s["start"] / whole, 4), round(s["end"] / whole, 4)
+        if out and out[-1][2] == who and start - out[-1][1] < .002:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end, who])
+    return out
+
+
 def body(result):
     for p in result["paragraphs"]:
         parts = (result["segments"][i] for i in p["ids"])

@@ -38,6 +38,7 @@ if title == "crash" and not (d / "allow").exists():
     os._exit(3)
 if title == "error" and not (d / "allow").exists():
     write("progress",dict(state="error", error="格式错误"))
+    time.sleep(.3)   # A real engine also takes a moment to quit.
     sys.exit(1)
 deadline = time.monotonic() + 10
 while title == "wait" and d.exists() and not (d / "allow").exists() and time.monotonic() < deadline:
@@ -53,6 +54,12 @@ segments = [
 write("result", dict(version=1, duration=13, speakers=[dict(id="S1",seconds=7),
     dict(id="S2",seconds=3)], segments=segments,warnings=[],stats={}))
 write("progress",dict(state="done",percent=100))
+"""
+
+LIVE = """
+import json, sys, time
+print(json.dumps(dict(line=dict(start=0,end=1,text="你好"),draft=" ".join(sys.argv[2:3] + sys.argv[4:]))),flush=True)
+time.sleep(30)
 """
 
 COMMAND = [sys.executable, "-B", "-c", FAKE]
@@ -178,11 +185,11 @@ class Web(unittest.TestCase):
         self.assertEqual(set(self.root.iterdir()),before)
 
     def test_security_and_page(self):
-        self.assertEqual(self.get("/api/ping"),dict(server.IDENTITY,busy=False))
+        self.assertEqual(self.get("/api/ping"),dict(server.IDENTITY,busy=False,recording=False))
         if self.thread:
             self.assertTrue(server.ours(self.port))
         self.assertEqual(self.request("GET","/api/ping",headers={"Host":f"localhost:{self.port}"})[0],
-                         dict(server.IDENTITY,busy=False))
+                         dict(server.IDENTITY,busy=False,recording=False))
         for host in ("example.org","localhost","127.0.0.1:0",self.host+".example"):
             self.request("GET","/",headers={"Host":host},status=403)
         for h in ({},{"X-Requested-With":"other"},{**AUTH,"Origin":"null"},
@@ -440,6 +447,102 @@ class Web(unittest.TestCase):
         self.assertTrue(cli.bar(5,"Identifying speakers, about 9 s",9,100).endswith("Identifying speakers"))
         for columns in (20,40,80,200):
             self.assertLess(len(cli.bar(33,"Transcribing part 10 of 61",3600,columns)),columns)
+
+    def until(self, check):
+        deadline = time.monotonic() + 8
+        while not check():
+            self.assertLess(time.monotonic(),deadline)
+            time.sleep(.02)
+
+    def test_recording(self):
+        self.http.jobs.live = [sys.executable,"-c",LIVE]
+        begin = lambda status=201: self.request("POST","/api/record",json.dumps({"rate":16000,"words":"Qwen, MLX"}).encode(),AUTH,status)[0]
+        meta = begin()
+        self.assertEqual((meta["title"],meta["filename"],meta["hotwords"]),("New Recording","New Recording.m4a",["Qwen","MLX"]))
+        begin(409)
+        job, sound = API + "/" + meta["id"], bytes(range(256)) * 100
+        send = lambda at, data, status=200: self.request("POST",job + "/take",data,{**AUTH,"X-Offset":str(at)},status)[0]
+        self.assertEqual(send(0,sound),{"size":25600})
+        # A part that is sent again is stored once; a gap is refused.
+        self.assertEqual(send(0,sound + sound),{"size":51200})
+        send(99999998,sound,400)
+        send(51200,b"odd",400)
+        self.assertEqual((self.root/meta["id"]/"take.pcm").read_bytes(),sound * 2)
+        self.until(lambda: self.get(job + "/live?from=0")["lines"])
+        news = self.get(job + "/live?from=0")
+        self.assertEqual((news["lines"][0]["text"],news["draft"]),("你好","16000 Qwen MLX"))
+        self.assertEqual(self.get(job + "/live?from=1")["lines"],[])
+        self.assertTrue(self.get("/api/ping")["recording"])
+        self.assertEqual(self.get(job)["progress"]["state"],"recording")
+        for method, path in (("DELETE",""),("POST","/cancel"),("POST","/resume")):
+            self.request(method,job + path,headers=AUTH,status=409)
+        child = self.http.jobs.take.child
+        self.request("POST",job + "/stop",headers=AUTH)
+        self.assertIsNotNone(child.poll())
+        self.request("POST",job + "/stop",headers=AUTH,status=409)
+        # The name can be chosen before the transcript is complete, and names the file too.
+        self.request("PUT",job + "/edits",json.dumps({"title":"周会"}).encode(),AUTH)
+        self.until(lambda: self.get(job)["progress"]["state"] == "done")
+        self.assertEqual(self.get(job)["meta"]["filename"],"周会.m4a")
+        # Nothing recorded, and a recording that is discarded, both leave the library.
+        for action, status, sound in (("stop",409,b"\0" * 100),("discard",200,b"\0" * 64000)):
+            job = API + "/" + begin()["id"]
+            send(0,sound)
+            self.request("POST",job + "/" + action,headers=AUTH,status=status)
+            self.assertEqual([j["title"] for j in self.get(API)],["周会"])
+        self.assertEqual(len(list(self.trash.iterdir())),2)
+
+    def test_recording_is_never_lost(self):
+        self.http.jobs.live = [sys.executable,"-c","raise SystemExit(1)"]
+        ask = json.dumps({"rate":16000}).encode()
+        def begin():
+            job = self.request("POST","/api/record",ask,AUTH,201)[0]["id"]
+            self.request("POST",f"{API}/{job}/take",b"\1\2" * 16000,{**AUTH,"X-Offset":"0"})
+            return job
+        # The page vanished: the next recording ends the first and starts at once.
+        first = begin()
+        self.http.jobs.take.seen -= 20
+        second = begin()
+        self.assertEqual(self.get("/api/jobs/" + second)["meta"]["title"],"New Recording 2")
+        self.until(lambda: self.get(API + "/" + first)["progress"]["state"] == "done")
+        # Or nobody ever comes back.
+        self.http.jobs.take.seen -= 200
+        self.until(lambda: self.get(API + "/" + second)["progress"]["state"] == "done")
+        # The app quit while recording: the next launch transcribes what is there.
+        third = begin()
+        self.stop()
+        self.assertEqual((self.root/third/"take.pcm").stat().st_size,32000)
+        self.start()
+        self.until(lambda: self.get(API + "/" + third)["progress"]["state"] == "done")
+
+    def test_wave_keeps_time(self):
+        # 89 s does not divide evenly into bars; the sound must still begin where it begins.
+        sound = self.root / "late.wav"
+        subprocess.run([engine.binary("ffmpeg"),"-v","error","-y","-f","lavfi","-i","sine=frequency=300:duration=29",
+                        "-af","adelay=60000","-ac","1","-ar","8000",str(sound)],check=True)
+        levels = media.loudness(sound)
+        first = next(i for i,level in enumerate(levels) if level > 50)
+        self.assertAlmostEqual(first / len(levels) * 89,60,delta=.2)
+
+    def test_wave(self):
+        path = self.upload()
+        self.wait(path)
+        play = self.folder(path) / "play.m4a"
+        # Four seconds of silence, then four of sound.
+        subprocess.run([engine.binary("ffmpeg"),"-v","error","-y","-f","lavfi","-i","sine=frequency=300:duration=4",
+                        "-af","adelay=4000","-ac","1",str(play)],check=True)
+        self.until(lambda: self.get(path + "/wave")["levels"] is not None)
+        wave = self.get(path + "/wave")
+        middle = len(wave["levels"]) // 2
+        self.assertLess(max(wave["levels"][:middle - 5]),5)
+        self.assertGreater(min(wave["levels"][middle + 5:-5]),80)
+        # Neighbouring passages of one person are joined; the silence between 4 s and 7 s belongs to nobody.
+        self.assertEqual(wave["spans"],[[0,.0769,0],[.0769,.3077,1],[.5385,1,0]])
+        # Sound that cannot be read is not tried again and again.
+        other = self.upload("other")
+        self.wait(other)
+        self.until(lambda: self.get(other + "/wave")["levels"] == [])
+        self.assertTrue((self.folder(other) / "wave.json").exists())
 
     def test_import_subtitles(self):
         srt = "\ufeff1\r\n00:00:01,000 --> 00:00:02,000\r\n小李：你好\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,500\r\n小李：world\r\n\r\n3\r\n00:00:04,000 --> 00:00:05,000\r\nAnn: 时间 10:30\r\n"

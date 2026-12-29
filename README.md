@@ -4,6 +4,8 @@ A Mac app that turns long recordings with several speakers into searchable text.
 Chinese, English and a mix of both, keeps speaker labels consistent through the whole recording,
 and runs on the Mac's own GPU. Once installed it works offline: recordings are never uploaded.
 
+- Record in the app and watch the text appear as people speak.
+- See each recording as a waveform in the colours of its speakers. Select several to save or delete them together.
 - Import audio or video of any length, or a recording that already has subtitles.
 - Click any sentence to hear it, search across all recordings, rename or merge speakers, correct text.
 - Export one MP4 with the recording and its subtitles. It plays in video players such as VLC and
@@ -40,6 +42,18 @@ The installed app does not use the cloned folder, but it does need FFmpeg to sta
 
 To update, run `git pull && ./install.sh`. Recordings and models are kept. To uninstall, delete both items in the table and
 `/opt/homebrew/bin/dialogue`; the second item contains your recordings.
+
+## Record
+
+Press the red button, or ⌘N. The window shows the sound level, the time and a live draft of the text, about a second behind
+the speaker. Pause as often as you like, then press **Done**, give the recording a name and choose a format.
+
+Telling speakers apart needs the whole recording, so the app transcribes it once more after you press Done and
+replaces the draft. That takes a few minutes for an hour of sound; you can choose the format right away and it saves when ready.
+
+The sound is written to disk as you speak. If the app quits, the recording is transcribed the next time it opens.
+macOS asks for access to the microphone the first time, and may ask again after an update. Only the microphone is
+recorded, not the sound of other apps, so use the loudspeaker rather than headphones for a call.
 
 ## Command line
 
@@ -90,9 +104,10 @@ TRANSCRIBER_JOBS="$PWD/build/jobs" build/python/bin/python3 -B -m app.server
 |---|---|
 | `app/engine.py` | Transcription and speaker recognition |
 | `app/server.py`, `importer.py`, `export.py`, `media.py` | Local server, import and export |
+| `app/record.py` | Recording and its live text |
 | `app/cli.py` | The `dialogue` command |
 | `app/static/` | The interface |
-| `macapp/` | Mac window, icon and app details |
+| `macapp/` | Mac window, microphone and waveform, icon and app details |
 | `tests/` | Tests, run by every install |
 | `requirements.txt`, `models.txt` | Exact package and model versions |
 

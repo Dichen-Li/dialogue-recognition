@@ -99,6 +99,25 @@ def convert(source, dest, *options, strict=True, report=None):
         tmp.unlink(missing_ok=True)
 
 
+def settle(job, rate):
+    """Turn the raw sound of a finished recording into an ordinary M4A, then drop the raw file."""
+    take, tmp, out = job / "take.pcm", job / "settled.m4a", job / "source.m4a"
+    seconds = take.stat().st_size / 2 / rate
+    if seconds < .5:
+        raise JobError("Nothing was recorded.")
+    for codec in ("aac_at", "aac"):
+        done = subprocess.run([binary("ffmpeg"), "-nostdin", "-v", "error", "-y", "-f", "s16le", "-ar", str(rate),
+                               "-ac", "1", "-i", take, "-c:a", codec, "-b:a", "96k", "-movflags", "+faststart", tmp])
+        check = subprocess.run([binary("ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                                "-of", "csv=p=0", tmp], capture_output=True, text=True)
+        if done.returncode == 0 and check.stdout.strip() and abs(float(check.stdout) - seconds) < .5:
+            tmp.replace(out)
+            take.unlink()
+            return out
+    tmp.unlink(missing_ok=True)
+    raise JobError("The recording could not be prepared, but its sound is safe. Free some disk space, then resume.")
+
+
 def decode(source, progress):
     job = source.parent
     wav, play = job / "audio.wav", job / "play.m4a"
@@ -525,9 +544,11 @@ def run(job):
         started = time.monotonic()
         progress("decode", 0, "Extracting audio")
         source = next(job.glob("source.*"), None)
+        meta = json.loads((job / "meta.json").read_bytes())
+        if source is None and (job / "take.pcm").exists():
+            source = settle(job, meta["rate"])
         if source is None:
             raise JobError("The original file was not found. Import it again.")
-        meta = json.loads((job / "meta.json").read_bytes())
         hotwords = meta.get("hotwords", [])
         # Raising inside subprocess.run kills the converter on cancellation.
         # Restore default SIGTERM before native inference so it exits immediately.

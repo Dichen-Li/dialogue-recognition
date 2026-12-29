@@ -25,11 +25,12 @@ import time
 from urllib.parse import parse_qs, quote, unquote
 import webbrowser
 
-from . import engine, export, importer, media
+from . import engine, export, importer, media, record
 from .paths import JOBS, ROOT
 
 STATIC = ROOT / "app" / "static"
 FILES = {"/": ("index.html", "text/html"), "/static/app.js": ("app.js", "text/javascript"),
+         "/static/record.js": ("record.js", "text/javascript"), "/static/mic.js": ("mic.js", "text/javascript"),
          "/static/style.css": ("style.css", "text/css")}
 JOB_ID = r"[0-9]{8}-[0-9]{6}-[a-zA-Z0-9]{4}"
 # A second window joins a running server only when both use the same recordings.
@@ -86,6 +87,8 @@ def progress(job):
         return state(raw, status, "Canceled")
     if status == "queued":
         return state(raw, status, "Waiting")
+    if status == "recording":
+        return state(raw, status, "Recording")
     if status == "interrupted":
         return state(raw, status, "Interrupted")
     if status == "running" and control.get("before") == current:
@@ -125,15 +128,17 @@ class Jobs:
         self.trash = trash
         self.command = command or [sys.executable, "-m", "app.engine"]
         self.imports, self.cache, self.packages = {}, {}, {}
+        self.waves, self.measuring = set(), threading.Lock()
         self.lock = threading.Condition()
         self.pending = deque()
-        self.active = self.child = None
+        self.active = self.child = self.take = None
+        self.live = [sys.executable, "-m", "app.record"]
         self.uploads = set()
         self.stopping = False
         self.calls, self.last_call = 0, time.monotonic()
         with self.lock:
             for job in sorted(self.directories(), key=self.order):
-                if progress(job)["state"] in ("queued", "running", "interrupted"):
+                if progress(job)["state"] in ("queued", "running", "interrupted", "recording"):
                     self.enqueue(job, self.order(job))
         self.worker = threading.Thread(target=self.run, name="transcriber", daemon=True)
         self.worker.start()
@@ -145,6 +150,11 @@ class Jobs:
     @staticmethod
     def order(job):
         return read(job / "control.json", {}).get("order", (job / "meta.json").stat().st_mtime_ns)
+
+    def settled(self, job):
+        """A finished engine takes a moment to quit. Wait for that instead of refusing the next step."""
+        if job == self.active and progress(job)["state"] in ("done", "error", "canceled"):
+            self.lock.wait_for(lambda: self.active != job, 5)
 
     def enqueue(self, job, order=None):
         if job in self.pending or job == self.active or self.stopping:
@@ -231,11 +241,7 @@ class Jobs:
             with self.lock:
                 if self.stopping:
                     raise Problem(503, "The app is closing")
-                now = datetime.now().astimezone()
-                while True:
-                    job = self.root / (now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))
-                    if not job.exists():
-                        break
+                job, now = self.fresh()
                 meta = dict(id=job.name, filename=filename, title=Path(filename).stem,
                             created=now.isoformat(timespec="milliseconds"), hotwords=terms)
                 if token is not None or inside:
@@ -250,6 +256,79 @@ class Jobs:
         finally:
             if temp.exists():
                 shutil.rmtree(temp)
+
+    def fresh(self):
+        now = datetime.now().astimezone()
+        while True:
+            job = self.root / (now.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))
+            if not job.exists():
+                return job, now
+
+    def record(self, rate, terms):
+        with self.lock:
+            if self.stopping:
+                raise Problem(503, "The app is closing")
+            if self.take and time.monotonic() - self.take.seen > 15:   # Its page is gone.
+                try:
+                    self.finish(self.take.job)
+                except Problem:
+                    pass
+            if self.take:
+                raise Problem(409, "A recording is already in progress")
+            titles = {read(job / "meta.json")["title"] for job in self.directories()}
+            title, number = "New Recording", 2
+            while title in titles:
+                title, number = f"New Recording {number}", number + 1
+            job, now = self.fresh()
+            job.mkdir()
+            atomic(job / "control.json", {"state": "recording", "order": time.time_ns()})
+            meta = dict(id=job.name, filename=title + ".m4a", title=title, recorded=True, rate=rate,
+                        created=now.isoformat(timespec="milliseconds"), hotwords=terms)
+            atomic(job / "meta.json", meta)
+            self.take = record.Take(job, rate, terms, self.live, self.finish)
+            return meta
+
+    def taking(self, job):
+        if not self.take or self.take.job != job:
+            raise Problem(409, "This recording has already ended")
+        return self.take
+
+    def finish(self, job, keep=True):
+        """End the recording, then transcribe it or move it to the Trash."""
+        with self.lock:
+            take = self.taking(job)
+            take.close()
+            self.take = None
+            if not keep or take.size < take.rate:
+                self.delete(job)
+                if keep:
+                    raise Problem(409, "Nothing was recorded")
+            else:
+                self.enqueue(job)
+
+    def wave(self, job):
+        """The recording's loudness from start to end, or None while it is being measured."""
+        stored = read(job / "wave.json")
+        if stored is not None:
+            return stored
+        with self.lock:
+            if job in self.waves:
+                return None
+            self.waves.add(job)
+
+        def measure():
+            try:
+                with self.measuring:   # One at a time: a large library must not slow the Mac down.
+                    atomic(job / "wave.json", media.loudness(job / "play.m4a"))
+            except OSError:
+                pass   # Moved to the Trash meanwhile.
+            except Exception:
+                LOG.exception("Could not measure %s", job.name)
+            with self.lock:
+                self.waves.discard(job)
+
+        threading.Thread(target=measure, daemon=True).start()
+        return None
 
     def package(self, job, meta, result):
         """Start or follow the making of the subtitled file. Returns whether it is ready."""
@@ -290,8 +369,11 @@ class Jobs:
         self.lock.wait_for(lambda: self.active != job)
 
     def delete(self, job):
+        self.settled(job)
         if job == self.active or job in self.pending:
             raise Problem(409, "Cancel the transcription before deleting it")
+        if self.take and self.take.job == job:
+            raise Problem(409, "End the recording before deleting it")
         self.trash.mkdir(mode=0o700, exist_ok=True)
         dest = self.trash / job.name
         while dest.exists() or dest.is_symlink():
@@ -301,6 +383,9 @@ class Jobs:
     def stop(self):
         with self.lock:
             self.stopping = True
+            if self.take:   # Its sound is on disk; the next launch transcribes it.
+                self.take.close()
+                self.take = None
             for connection in self.uploads:
                 try:
                     connection.shutdown(socket.SHUT_RD)
@@ -378,6 +463,10 @@ class Jobs:
                     self.lock.notify_all()
 
 
+def vocabulary(words):
+    return list(dict.fromkeys(w.strip() for w in re.split("[,，\r\n]", words) if w.strip()))
+
+
 def valid_text(value, limit, multiline=False):
     if (not isinstance(value, str) or len(value) > limit
             or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value)
@@ -438,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+                         "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         for key, value in extra.items():
             self.send_header(key, value)
         self.end_headers()
@@ -502,7 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             asset, mime = FILES[path]
             return self.send((STATIC / asset).read_bytes(), mime + "; charset=utf-8")
         if method == "GET" and path == "/api/ping":
-            return self.json(dict(IDENTITY, busy=bool(jobs.active or jobs.pending)))
+            return self.json(dict(IDENTITY, busy=bool(jobs.active or jobs.pending),
+                                  recording=bool(jobs.take)))
         if method == "GET" and path == "/api/search":
             words = valid_text(parse_qs(query).get("q", [""])[0], 200)
             return self.json(jobs.search(words) if words else [])
@@ -530,12 +620,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(items)
         if path == "/api/jobs" and method == "POST":
             name = valid_text(unquote(self.headers.get("X-Filename", ""), errors="strict"), 512)
-            words = unquote(self.headers.get("X-Hotwords", ""), errors="strict")
-            terms = list(dict.fromkeys(w.strip() for w in re.split("[,，\r\n]", words) if w.strip()))
+            terms = vocabulary(unquote(self.headers.get("X-Hotwords", ""), errors="strict"))
             return self.json(jobs.upload(self.rfile, self.length(), name, terms, self.connection,
                                          self.headers.get("X-Transcript")), 201)
+        if path == "/api/record" and method == "POST":
+            ask = json.loads(self.rfile.read(min(self.length(), 64 * 1024)).decode("utf-8"))
+            if not isinstance(ask, dict):
+                raise Problem(400, "Invalid request")
+            rate, words = ask.get("rate"), valid_text(ask.get("words", ""), 3000, multiline=True)
+            if type(rate) is not int or not 8000 <= rate <= 192000:
+                raise Problem(400, "Unsupported microphone format")
+            return self.json(jobs.record(rate, vocabulary(words)), 201)
 
-        match = re.fullmatch(rf"/api/jobs/({JOB_ID})(?:/(edits|resume|cancel|audio|source|export|package))?", path)
+        match = re.fullmatch(rf"/api/jobs/({JOB_ID})(?:/(edits|resume|cancel|audio|source|export|package|wave"
+                             r"|take|live|stop|discard))?", path)
         if not match:
             raise Problem(404, "Not found")
         job, action = jobs.root / match[1], match[2]
@@ -547,6 +645,21 @@ class Handler(BaseHTTPRequestHandler):
             if len(payload) != length:
                 raise Problem(400, "The edit was not received completely")
             patch = json.loads(payload.decode("utf-8"))
+        if method == "POST" and action == "take":
+            size = self.length()
+            if size > 64 * 1024 * 1024:
+                raise Problem(413, "Too much sound at once")
+            sound = self.rfile.read(size)
+            if len(sound) != size:
+                raise Problem(400, "The sound was not received completely")
+            with jobs.lock:
+                take = jobs.taking(job)
+            try:
+                return self.json({"size": take.write(int(self.headers.get("X-Offset", "")), sound)})
+            except OSError as exc:
+                if exc.errno == errno.ENOSPC:
+                    raise Problem(507, "The disk is full. Free some space; the recording waits for it.") from None
+                raise
         with jobs.lock:
             if job.is_symlink() or not (job / "meta.json").is_file():
                 raise Problem(404, "Recording not found")
@@ -558,18 +671,26 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "POST" and action == "resume":
                 if status["state"] not in ("interrupted", "canceled", "error"):
                     raise Problem(409, "Nothing to resume")
+                jobs.settled(job)
                 jobs.enqueue(job)
+            elif method == "GET" and action == "live":
+                return self.json(jobs.taking(job).news(int(parse_qs(query).get("from", ["0"])[0])))
+            elif method == "POST" and action in ("stop", "discard"):
+                jobs.finish(job, keep=action == "stop")
             elif method == "GET" and action == "audio":
                 file = (job / "play.m4a").open("rb")
             elif method == "GET" and action == "source":
                 file = next(job.glob("source.*")).open("rb")
-            elif (method, action) in (("GET", None), ("GET", "export"), ("PUT", "edits"), ("POST", "package")):
+            elif (method, action) in (("GET", None), ("GET", "export"), ("GET", "wave"), ("PUT", "edits"), ("POST", "package")):
                 result = jobs.transcript(job) if status["state"] == "done" else None
-                if result is None and action:
+                naming = method == "PUT" and isinstance(patch, dict) and patch.keys() == {"title"}
+                if result is None and action and not naming:
                     raise Problem(409, "The transcription is not finished")
                 if method == "PUT":
                     if isinstance(patch, dict) and "title" in patch:
                         meta["title"] = valid_text(patch.pop("title"), 200) or meta["title"]
+                        if meta.get("recorded"):   # No file elsewhere has to match its name.
+                            meta["filename"] = meta["title"] + ".m4a"
                         atomic(job / "meta.json", meta)
                     if patch != {}:
                         edits = read(job / "edits.json", {"names": {}, "segments": {}})
@@ -581,6 +702,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"ready": jobs.package(job, meta, result)})
         if method != "GET":
             return self.json({"ok": True})
+        if action == "wave":
+            return self.json({"levels": jobs.wave(job), "spans": export.spans(result)})
         if action == "audio":
             return self.audio(file)
         if action == "source":

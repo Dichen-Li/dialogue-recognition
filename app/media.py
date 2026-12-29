@@ -7,6 +7,8 @@ import struct
 import subprocess
 import tempfile
 
+import numpy as np
+
 from . import engine, export
 
 # Players skip a box type they do not know, so the MP4 stays an ordinary one.
@@ -35,6 +37,24 @@ def ffmpeg(*args):
     if b"No space left" in done.stderr:
         raise engine.JobError("Not enough disk space. Free some up and try again.")
     return done.returncode == 0
+
+
+def loudness(path, bars=1200):
+    """How loud a recording is from start to end, 0 to 100 against its own quietest and loudest parts."""
+    size, powers = 200, []   # 50 ms at 4 kHz: enough for loudness, and quick for many hours of sound.
+    with subprocess.Popen([engine.binary("ffmpeg"), "-nostdin", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL) as run:
+        while block := run.stdout.read(size * 2 * 2000):
+            sound = np.frombuffer(block[:len(block) // (size * 2) * size * 2], np.int16).astype(np.float32).reshape(-1, size)
+            powers.append((sound ** 2).mean(axis=1))
+    if run.returncode or not powers or not sum(map(len, powers)):
+        return []
+    power = np.concatenate(powers)
+    # Every bar covers the same time; array_split would give the first ones more and shift the rest.
+    edges = np.linspace(0, len(power), min(bars, len(power)) + 1).round().astype(int)
+    level = 10 * np.log10(np.add.reduceat(power, edges[:-1]) / np.diff(edges) + 1)
+    low, high = np.percentile(level, [5, 99])
+    return [int(v) for v in np.clip((level - low) / max(high - low, 12) * 100, 0, 100).round()]
 
 
 def build(source, meta, result, work):
