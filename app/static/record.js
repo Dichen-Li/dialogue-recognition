@@ -74,6 +74,7 @@ async function startRecording() {
       err.name === 'NotFoundError' ? 'No microphone was found. Connect one and try again.' : err);
   } finally { $('record').disabled = false; $('record').classList.remove('starting'); }
   clearTimeout(timer);
+  generation++;   // A change of screens that is still under way must not come back over this one.
   $('error').hidden = true;
   $('home').hidden = $('reader').hidden = true;
   $('recorder').hidden = false;

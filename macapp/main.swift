@@ -9,8 +9,41 @@ let selfTest = CommandLine.arguments.contains("--self-test")
 let testFolder = CommandLine.arguments.last.flatMap { selfTest && $0.hasPrefix("/") && CommandLine.arguments.count > 2 ? URL(fileURLWithPath: $0) : nil }
 let testSound = selfTest ? ProcessInfo.processInfo.environment["TRANSCRIBER_TEST_SOUND"].map { URL(fileURLWithPath: $0) } : nil
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
-    var window: NSWindow!
+/// The system's title bar lies over the page's own bar and would keep its clicks. They go to the page, which asks back for a drag.
+final class Window: NSWindow {
+    weak var page: NSView?
+    private(set) var press: NSEvent?
+    private var passing = false
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            passing = isOverBar(event.locationInWindow)
+            press = event
+            if passing {
+                if !isKeyWindow { makeKeyAndOrderFront(nil) }
+                page?.mouseDown(with: event)
+                return
+            }
+        case .leftMouseDragged where passing: page?.mouseDragged(with: event); return
+        case .leftMouseUp where passing: passing = false; page?.mouseUp(with: event); return
+        default: break
+        }
+        super.sendEvent(event)
+    }
+
+    /// In the title bar, but not on its three buttons nor on the edge that resizes the window.
+    private func isOverBar(_ at: NSPoint) -> Bool {
+        guard let page, !page.isHidden, attachedSheet == nil, !styleMask.contains(.fullScreen),
+              at.y >= contentLayoutRect.maxY, at.y < frame.height - 4, at.x > 4, at.x < frame.width - 4 else { return false }
+        return ![NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].contains {
+            standardWindowButton($0).map { $0.convert($0.bounds, to: nil).insetBy(dx: -4, dy: -4).contains(at) } ?? false
+        }
+    }
+}
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
+    var window: Window!
     var web: WKWebView!
     let note = NSTextField(labelWithString: "Starting…")
     let resources = Bundle.main.resourceURL!
@@ -30,18 +63,27 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.inactiveSchedulingPolicy = .none
-        for name in ["recorder", "files"] { config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: name) }
+        for name in ["recorder", "files", "window"] { config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: name) }
         config.userContentController.addUserScript(WKUserScript(source: symbols(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.isHidden = true
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = Window(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
+                        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Dialogue Recognition"
         window.contentMinSize = NSSize(width: 900, height: 620)
         window.isReleasedWhenClosed = false
+        // The page draws its own bar up to the top edge. The empty toolbar gives that bar the system's height, with the three buttons centred in it.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbar = NSToolbar()
+        window.toolbar?.displayMode = .iconOnly
+        window.toolbar?.allowsUserCustomization = false
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
         window.delegate = self
+        window.page = web
         let content = NSView()
         for view in [note, web!] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -154,6 +196,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.isHidden = false
         note.isHidden = true
         window.makeFirstResponder(web)
+        fit()
         if selfTest { return check() }
         let files = waiting
         waiting = []
@@ -167,6 +210,35 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     }
 
     func webViewWebContentProcessDidTerminate(_ web: WKWebView) { silence(); web.reload() }
+
+    /// Tells the page how much room the window's three buttons take, and the zoom, which its bar does not follow.
+    func fit() {
+        let full = window.styleMask.contains(.fullScreen), last = window.standardWindowButton(.zoomButton)
+        let room = full ? 0 : last.map { $0.convert($0.bounds, to: nil).maxX } ?? 0
+        web.evaluateJavaScript("fitWindow(\(room), \(web.pageZoom))")
+    }
+    // In full screen the toolbar would be a bar of its own, above the page.
+    func windowWillEnterFullScreen(_ notification: Notification) { window.toolbar?.isVisible = false }
+    func windowDidEnterFullScreen(_ notification: Notification) { fit() }
+    func windowDidExitFullScreen(_ notification: Notification) { window.toolbar?.isVisible = true; fit() }
+
+    /// Whether the page shows its sidebar; nil where it has none.
+    var sidebar: Bool?
+    func bar(_ ask: [String: Any]) {
+        switch ask["do"] as? String {
+        case "sidebar": sidebar = ask["shown"] as? Bool
+        case "drag":
+            guard NSEvent.pressedMouseButtons & 1 == 1, let press = window.press else { return }
+            window.performDrag(with: press)
+        case "double":   // What a double click on a title bar does is a system setting.
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+        default: break
+        }
+    }
 
     func inside(_ url: URL?) -> Bool {
         guard let url, let base else { return false }
@@ -194,7 +266,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                      "trash": "trash", "pencil": "pencil", "export": "square.and.arrow.up", "info": "info.circle", "filter": "line.3.horizontal.decrease",
                      "sound": "speaker.wave.2.fill", "split": "arrow.triangle.branch", "retry": "arrow.clockwise", "words": "character.book.closed",
                      "play": "play.fill", "pause": "pause.fill", "mic": "mic.fill", "rewind": "gobackward.5", "forward": "goforward.5",
-                     "wave": "waveform", "check": "checkmark"]
+                     "wave": "waveform", "check": "checkmark", "sidebar": "sidebar.left", "sort": "arrow.up.arrow.down"]
         let side = 128.0
         var css = ""
         for (name, symbol) in names.sorted(by: { $0.key < $1.key }) {
@@ -225,6 +297,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                                replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
         guard inside(message.frameInfo.request.url), let ask = message.body as? [String: Any] else { return replyHandler(nil, "Not allowed") }
         if message.name == "files" { return saveSeveral(ask, replyHandler) }
+        if message.name == "window" { bar(ask); return replyHandler(nil, nil) }
         switch ask["do"] as? String {
         case "start":
             if let testSound { return record(testSound, replyHandler) }
@@ -515,9 +588,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     @objc func showLibrary() { NSWorkspace.shared.open(library) }
     @objc func find() { web.evaluateJavaScript("focusSearch()") }
     @objc func reloadPage() { if recording { NSSound.beep() } else { web.reload() } }
-    @objc func zoomIn() { web.pageZoom = min(2, web.pageZoom + 0.1) }
-    @objc func zoomOut() { web.pageZoom = max(0.7, web.pageZoom - 0.1) }
-    @objc func zoomReset() { web.pageZoom = 1 }
+    @objc func zoomIn() { web.pageZoom = min(2, web.pageZoom + 0.1); fit() }
+    @objc func zoomOut() { web.pageZoom = max(0.7, web.pageZoom - 0.1); fit() }
+    @objc func zoomReset() { web.pageZoom = 1; fit() }
+    @objc func toggleSidebar() { web.evaluateJavaScript("toggleSidebar()") }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(toggleSidebar) else { return true }
+        item.title = sidebar == true ? "Hide Sidebar" : "Show Sidebar"
+        return sidebar != nil
+    }
 
     func menus() -> NSMenu {
         let bar = NSMenu()
@@ -542,8 +622,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
                        ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
                        ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a"),
                        ("-", nil, ""), ("Find", #selector(find), "f")])
-        _ = add("View", [("Zoom In", #selector(zoomIn), "+"), ("Zoom Out", #selector(zoomOut), "-"), ("Actual Size", #selector(zoomReset), "0"),
+        let view = add("View", [("Show Sidebar", #selector(toggleSidebar), "s"), ("-", nil, ""), ("Zoom In", #selector(zoomIn), "+"), ("Zoom Out", #selector(zoomOut), "-"), ("Actual Size", #selector(zoomReset), "0"),
                        ("-", nil, ""), ("Reload", #selector(reloadPage), "r")])
+        view.items[0].keyEquivalentModifierMask = [.control, .command]
         NSApp.windowsMenu = add("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
         return bar
     }

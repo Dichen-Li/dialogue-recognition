@@ -8,6 +8,8 @@
   --fill:color-mix(in srgb,var(--ink) 6%,transparent); --fill2:color-mix(in srgb,var(--ink) 11%,transparent);
   --lift:0 0 0 .5px #00000012,0 1px 2px #0000000d,0 8px 24px #0000000d; --float:0 0 0 .5px #0000001a,0 4px 12px #0000001f,0 14px 36px #0000001f;
   --rec:#ff3b30; --head:#08f; --a:#0f766a; --b:#3f5bb5; --c:#a13d74; --d:#94630f; --e:#6a4fb0; --f:#1f6f96;
+  /* The bar at the top is part of the window: 52 points high at any zoom, with room for the three buttons at its left. */
+  --unit:1; --room:0px; --bar:calc(52px*var(--unit)); --side:232px;
   font:14px/1.5 -apple-system,system-ui,"PingFang SC",sans-serif; color:var(--ink); background:var(--bg);
   accent-color:var(--ink);
 }
@@ -20,6 +22,7 @@
   }
 }
 @supports (color:-apple-system-blue) { :root { --head:-apple-system-blue } }
+html { overscroll-behavior:none }   /* The bar is part of the window, so the page must not bounce. */
 * { box-sizing:border-box }
 [hidden] { display:none!important }
 body,h1,h2,h3,p { margin:0 }
@@ -54,14 +57,38 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance:none }
 .line { display:flex; align-items:center; gap:8px }
 .panel,.found,#vocab { background:var(--paper); border-radius:16px; box-shadow:var(--lift) }
 .panel:empty { display:none }
-#error { position:fixed; top:16px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:10px; max-width:min(640px,90vw); padding:9px 8px 9px 16px; background:var(--paper); border-left:4px solid var(--red); border-radius:14px; box-shadow:var(--float); z-index:20 }
+#error { position:fixed; top:calc(var(--bar) + 12px); left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:10px; max-width:min(640px,90vw); padding:9px 8px 9px 16px; background:var(--paper); border-left:4px solid var(--red); border-radius:14px; box-shadow:var(--float); z-index:20 }
+
+/* As wide as the whole name if there is room; the page shortens what is shown. */
+.cut { min-width:0; overflow:hidden; text-overflow:clip!important; white-space:pre } .cut::before { content:attr(data-name); display:block; height:0; overflow:hidden; visibility:hidden } .cut>span { display:block; overflow:hidden }
+
+/* The bar and the screens under it */
+main { position:fixed; inset:0; view-transition-name:screen }
+.bar { position:absolute; inset:0 0 auto; z-index:3; display:flex; align-items:center; gap:8px; height:52px; padding:0 14px 0 max(18px,calc(var(--room) + 14px)); view-transition-name:bar; cursor:default; -webkit-user-select:none; user-select:none }
+.bar button,.bar summary,.bar .icon { height:32px } .bar .icon:not(.small) { width:36px; border-radius:16px } .bar .icon:not(.small):hover:not(:disabled) { background:var(--fill) }
+.bar .icon.small { flex:none; height:24px; width:24px }
+.heading { flex:1; min-width:0 } .heading .line { gap:3px; height:19px }
+.heading h1 { font-size:14px; line-height:19px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.heading p { color:var(--soft); font-size:11.5px; line-height:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#sortBox { position:relative; display:flex; align-items:center; margin:0 -4px 0 0 } #sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
+#sortBox:focus-within:has(:focus-visible) { outline:2px solid var(--ring) }
+/* Opening a recording pushes it in from the right, and going back takes it out again. The bar stays and only its contents fade. */
+::view-transition { pointer-events:none } ::view-transition-group(*) { animation-duration:.4s; animation-timing-function:cubic-bezier(.3,.75,.1,1) }
+::view-transition-old(root),::view-transition-new(root) { animation:none }
+::view-transition-old(bar),::view-transition-new(bar) { animation-duration:.22s } ::view-transition-group(bar) { z-index:2 }
+::view-transition-old(screen),::view-transition-new(screen) { animation-duration:.16s }
+[data-turn=in]::view-transition-new(screen) { animation:.4s cubic-bezier(.3,.75,.1,1) both push; mix-blend-mode:normal }
+[data-turn=in]::view-transition-old(screen) { animation:.4s cubic-bezier(.3,.75,.1,1) both under; mix-blend-mode:normal }
+[data-turn=back]::view-transition-old(screen) { animation:.36s cubic-bezier(.3,.75,.1,1) both reverse-push; mix-blend-mode:normal; z-index:1 }
+[data-turn=back]::view-transition-new(screen) { animation:.36s cubic-bezier(.3,.75,.1,1) both reverse-under; mix-blend-mode:normal }
+@keyframes push { from { transform:translateX(100%) } } @keyframes under { to { transform:translateX(-26%); filter:brightness(.94) } }
+@keyframes reverse-push { to { transform:translateX(100%) } } @keyframes reverse-under { from { transform:translateX(-26%); filter:brightness(.94) } }
 
 /* Home */
-#home { width:min(960px,100% - 64px); margin:auto; padding:40px 0 128px }
-.masthead { display:flex; align-items:center; gap:10px; margin-bottom:20px }
-.masthead h1 { flex:1; font-size:28px; font-weight:700; letter-spacing:-.025em; white-space:nowrap }
-#total { color:var(--faint); font-weight:400; margin-left:4px }
-.masthead .field { width:250px }
+#home { padding-top:var(--bar); background:var(--bg) }
+#shelf { height:100%; overflow-y:auto; overscroll-behavior:contain } #shelf>div { width:min(960px,100% - 64px); margin:auto; padding:18px 0 118px }
+#home .field { width:clamp(190px,22vw,270px) }
+@media (max-width:1040px) { #wordsButton { width:36px; padding:0; justify-content:center; background:transparent; color:var(--soft) } #wordsButton span { display:none } }
 #vocab { padding:16px 18px 18px; margin-bottom:14px }
 #vocab label { display:block; color:var(--soft); margin-bottom:10px }
 #wordsButton[aria-expanded=true] { background:var(--fill2) }
@@ -114,10 +141,10 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 #record i { width:52px; height:52px; border-radius:50%; background:var(--rec); transition:transform .16s,border-radius .16s }
 #record:hover i { transform:scale(1.05) } #record:active i { transform:scale(.92) } #record:disabled { opacity:1 }
 #record.starting i { animation:starting .9s ease-in-out infinite alternate } @keyframes starting { to { transform:scale(.8); opacity:.55 } }
-#recorder { height:100vh; height:100dvh; display:flex; flex-direction:column; background:var(--paper) }
-#recorder header { padding:22px 24px 0; text-align:center }
-#recorder h1 { font-size:20px }
-#recorder header p { display:flex; justify-content:center; gap:8px; color:var(--soft); font-size:13px; margin-top:2px }
+#recorder { display:flex; flex-direction:column; background:var(--paper) }
+#recorder header { display:grid; align-content:center; min-height:var(--bar); padding:0 100px; text-align:center; cursor:default; -webkit-user-select:none; user-select:none }
+#recorder h1 { font-size:14px; line-height:19px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+#recorder header p { display:flex; justify-content:center; gap:5px; color:var(--soft); font-size:11.5px; line-height:15px }
 #takeState { color:var(--rec); font-weight:550 } .paused #takeState { color:var(--soft) }
 #takeInfo:not(:empty)::before { content:"· " }
 #wave { flex:none; width:100%; height:clamp(150px,27vh,240px); margin-top:14px }
@@ -140,19 +167,25 @@ dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:
 #keepBar { margin-top:18px } #keepState { color:var(--soft); font-size:13px; margin-top:7px; min-height:20px }
 
 /* Reader */
-#reader { height:100vh; height:100dvh; display:flex; flex-direction:column; background:var(--paper) }
-.toolbar { display:flex; align-items:center; gap:12px; padding:10px 20px 10px 14px; border-bottom:1px solid var(--line); z-index:3 }
-.heading { flex:1; min-width:0 }
-.heading .line { gap:4px }
-#title { font-size:16px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
-.heading p { color:var(--soft); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#reader { display:flex; background:var(--paper) }
+#reader .bar { padding-left:max(10px,calc(var(--room) + 10px)); transition:gap .28s }
+/* The bar's buttons stay where they are; what follows moves over with the sidebar. */
+#back { margin-left:0; transition:margin .28s cubic-bezier(.3,.75,.1,1) } .side #back { margin-left:calc(var(--side) - 36px - max(10px,calc(var(--room) + 10px))) }
+#library { flex:none; width:0; overflow:hidden; background:var(--bg); transition:width .28s cubic-bezier(.3,.75,.1,1),visibility .28s; visibility:hidden } .side #library { width:calc(var(--side)*var(--unit)); visibility:visible }
+#library>div { width:calc(var(--side)*var(--unit)); height:100%; padding:calc(var(--bar) + 21px) 0 0; display:flex; flex-direction:column; border-right:1px solid var(--line) }
+#library h2 { padding:0 20px 8px; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 }
+#list { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:0 10px 14px }
+.entry { display:block; width:100%; height:auto; padding:7px 10px 8px; margin-bottom:1px; border-radius:9px; background:none; text-align:left; font-weight:400; transform:none!important }
+.entry:hover:not(:disabled) { background:var(--fill) } .entry[aria-current] { background:var(--fill2)!important } .entry:disabled { opacity:.55 } .entry:focus-visible { outline-offset:-2px }
+.entry strong { display:block; font-weight:550; font-size:13.5px; line-height:1.4; overflow:hidden; text-overflow:ellipsis } .entry .num { color:var(--soft); font-size:12px; line-height:1.4 }
+.desk { flex:1; min-width:0; display:flex; flex-direction:column; padding-top:var(--bar); container:desk/inline-size }
 #saving:not(:empty)::before { content:" · " }
-.search { width:clamp(240px,27vw,340px); padding-right:4px; gap:4px } .search svg:first-child { margin-right:4px }
+.search { width:clamp(200px,25vw,320px); padding-right:4px; gap:4px } .search svg:first-child { margin-right:4px }
 #count { color:var(--faint); font-size:12.5px; margin-right:2px }
 #export { position:relative }
 #export summary { list-style:none } #export summary::-webkit-details-marker { display:none }
 #export summary svg { width:16px; height:16px }
-#export nav { position:absolute; right:0; top:42px; width:272px; padding:6px; background:var(--paper); border-radius:14px; box-shadow:var(--float); z-index:5 }
+#export nav { position:absolute; right:0; top:40px; width:272px; padding:6px; background:var(--paper); border-radius:14px; box-shadow:var(--float); z-index:5 }
 #export a { position:relative; display:flex; align-items:center; justify-content:space-between; text-decoration:none; padding:8px 11px; border-radius:9px; font-weight:500 }
 #export a:hover { background:var(--fill) }
 #export .info { display:flex; margin:-8px -11px -8px 0; padding:8px 11px; color:var(--faint); cursor:help } #export .info:hover { color:var(--ink) }
@@ -161,9 +194,9 @@ dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:
 #export .info:hover small,#export a:focus-visible small { visibility:visible; opacity:1 }
 @media (max-width:560px) { #export small { right:0; top:100%; z-index:1 } }
 #export hr { border:0; border-top:1px solid var(--line); margin:6px 0 }
-.layout { display:flex; flex:1; min-height:0; position:relative }
+.layout { display:flex; flex:1; min-height:0; position:relative; border-top:1px solid var(--line) }
 aside,#scroll { overflow-y:auto; overscroll-behavior:contain }
-aside { flex:none; width:256px; padding:20px 14px; background:var(--bg); border-right:1px solid var(--line) }
+aside { flex:none; width:256px; padding:20px 14px; background:var(--bg); border-right:1px solid var(--line); transition:background .28s } .side aside { background:var(--paper) }
 aside h2 { padding:0 10px 8px; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 }
 aside p { padding:14px 10px 0; color:var(--faint); font-size:12.5px }
 .person { padding:8px 10px 10px; border-radius:12px }
@@ -216,7 +249,7 @@ dialog::backdrop { background:#0b0d1059 }
 dialog h2 { font-size:17px } #bulk p { color:var(--soft); font-size:13px; margin-top:12px } dialog label { display:block; margin:14px 0 6px; color:var(--soft); font-size:13px }
 dialog textarea { font-size:15px; line-height:1.7 } dialog select { max-width:100% } dialog .line { justify-content:flex-end; margin-top:16px }
 #editError { color:var(--red) } #editError:not(:empty) { margin-top:10px }
-@media(max-width:1000px) {
+@container desk (max-width:1000px) {
   aside { width:220px } .paper { width:calc(100% - 48px) }
   .para { grid-template-columns:minmax(0,1fr) } .para .by { display:flex; align-items:baseline; gap:10px }
 }

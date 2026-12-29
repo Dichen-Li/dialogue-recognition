@@ -7,6 +7,7 @@ and runs on the Mac's own GPU. Once installed it works offline: recordings are n
 - Record in the app and watch the text appear as people speak.
 - See each recording as a waveform in the colours of its speakers. Select several to save or delete them together.
 - Import audio or video of any length, or a recording that already has subtitles.
+- Keep the other recordings in a sidebar and switch between them. Sort by date, name or length.
 - Click any sentence to hear it, search across all recordings, rename or merge speakers, correct text.
 - Export one MP4 with the recording and its subtitles. It plays in video players such as VLC and
   opens in the app again without transcribing. SRT, Word, text, Markdown and HTML are available too.

@@ -24,6 +24,33 @@ function iconButton(name, label, run, cls = '') {
   el.setAttribute('aria-label',label);
   return el;
 }
+/** Shows a name, shortened in the middle where it does not fit: names often differ only at the end. */
+function nameIn(el, name) {
+  el.classList.add('cut');
+  el.dataset.name = name;   // The stylesheet gives the element the width of the whole name.
+  el.setAttribute('aria-label',name);
+  el.replaceChildren(node('span','',name));
+  fitting.unobserve(el);
+  fitting.observe(el);
+  return el;
+}
+const fitting = new ResizeObserver(changes => {
+  for (const {target} of changes) if (target.isConnected) fitName(target); else fitting.unobserve(target);
+});
+const ruler = document.createElement('canvas').getContext('2d'), graphemes = new Intl.Segmenter();
+function fitName(el) {
+  const name = el.dataset.name, text = el.firstChild;
+  text.textContent = name;
+  const whole = text.scrollWidth, room = text.clientWidth;
+  if (whole <= room || !room) return;
+  // The canvas compares lengths without a layout for each; the page's own width of the whole name sets its scale.
+  ruler.font = getComputedStyle(el).font;
+  const scale = whole / ruler.measureText(name).width, letters = Array.from(graphemes.segment(name),part => part.segment);
+  const keep = n => letters.slice(0,Math.ceil(n / 2)).join('').trimEnd() + '…' + letters.slice(letters.length - Math.floor(n / 2)).join('').trimStart();
+  let low = 0, high = letters.length - 1;
+  while (low < high) { const n = (low + high + 1) >> 1; if (ruler.measureText(keep(n)).width * scale <= room - 1) low = n; else high = n - 1; }
+  do text.textContent = keep(low); while (text.scrollWidth > room && --low > 1);
+}
 function spoken(seconds) {
   const n = Math.round(seconds || 0), h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60);
   return h ? `${h}h ${m}m` : m ? `${m}m ${n % 60}s` : `${n}s`;
@@ -47,6 +74,40 @@ function fail(err) {
   $('error').hidden = false;
 }
 $('error').lastElementChild.onclick = () => $('error').hidden = true;
+
+// MARK: The window's bar
+
+const shell = window.webkit?.messageHandlers?.window;
+/** The app says how much room its three buttons take. The bar keeps its size when the page is zoomed. */
+let unit = 1;
+function fitWindow(room, zoom) {
+  unit = 1 / zoom;
+  document.documentElement.style.setProperty('--room',room + 'px');
+  document.documentElement.style.setProperty('--unit',unit);
+  document.querySelectorAll('.bar').forEach(bar => bar.style.zoom = unit);
+}
+// The page covers the title bar, so its empty parts do what a title bar does.
+if (shell) document.addEventListener('mousedown',e => {
+  if (e.button || e.clientY > 52 * unit || document.querySelector('dialog[open]') || e.target.closest('button,input,select,label,.field,details,#error')) return;
+  e.preventDefault();
+  document.activeElement.blur();
+  shell.postMessage({do:e.detail === 2 ? 'double' : 'drag'});
+});
+
+/** Changes the screen: 'in' and 'back' move it sideways, 'swap' only fades. */
+function turn(way, change) {
+  const root = document.documentElement;
+  if (!way || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return change();
+  root.dataset.turn = way;
+  const move = document.startViewTransition(change);
+  move.ready.catch(() => {});   // A newer one took over.
+  move.finished.catch(() => {}).then(() => { if (turning === move) delete root.dataset.turn; });
+  turning = move;
+  // A covered window is not drawn, so its movement would never start: change at once then.
+  setTimeout(() => move.skipTransition(),900);
+  return move.updateCallbackDone;
+}
+let turning;
 
 // Where each recording was left, so hours of audio need not be found again.
 function remembered(id) { return Number(localStorage.getItem('at-' + id)) || 0; }
@@ -143,7 +204,7 @@ function fillThumb(canvas) {
 
 function row(title, subtitle, open) {
   const el = node('article','job'), info = node('div','job-info');
-  info.append(open ? button(title,open,'name') : node('strong','name',title),node('p','',subtitle));
+  info.append(nameIn(open ? button('',open,'name') : node('strong','name'),title),node('p','',subtitle));
   el.append(info);
   return el;
 }
@@ -308,36 +369,111 @@ document.addEventListener('keydown',e => {
   e.preventDefault();
 });
 
+const collator = new Intl.Collator('zh-Hans-CN',{numeric:true,sensitivity:'base'});
+const lengthOf = job => job.duration ?? (canPick(job) ? -1 : Infinity);   // Still running: first. Failed: last.
+/** The server sends the newest first. */
+function arrange(jobs) {
+  const by = {oldest:() => jobs.reverse(),name:() => jobs.sort((a,b) => collator.compare(a.title,b.title)),
+    longest:() => jobs.sort((a,b) => lengthOf(a) === lengthOf(b) ? 0 : lengthOf(b) - lengthOf(a))};
+  return by[$('sort').value]?.() || jobs;
+}
+$('sort').value = localStorage.getItem('sort') || 'newest';
+if (!$('sort').value) $('sort').value = 'newest';
+$('sort').onchange = () => { localStorage.setItem('sort',$('sort').value); refresh(); };
+
+const sidebarShown = () => !$('reader').hidden && $('reader').classList.contains('side');
 async function refresh() {
   clearTimeout(timer);
-  if ($('home').hidden) return;
+  if ($('home').hidden && !sidebarShown()) return;
   const request = ++listRequest;
   try {
-    const jobs = await api('');
-    if (request !== listRequest || $('home').hidden) return;
+    const jobs = arrange(await api(''));
+    if (request !== listRequest || $('home').hidden && !sidebarShown()) return;
     // Keep looking even when nothing is running: the command line adds recordings too.
     timer = setTimeout(refresh,jobs.some(job => ['queued','running'].includes(job.progress.state)) ? 1500 : 4000);
     library = jobs;
-    for (const id of picked) if (!jobs.some(job => job.id === id && canPick(job))) picked.delete(id);
-    if (picking && !jobs.length) pickMode(false);
-    $('pick').hidden = !jobs.length;
-    const state = JSON.stringify(jobs);
-    if (state === listed && $('jobs').children.length === jobs.length) return;
-    listed = state;
-    $('total').textContent = jobs.length || '';
-    $('drop').hidden = jobs.length > 0;
-    $('hint').hidden = !jobs.length;
-    const focused = document.activeElement;
-    const rowId = focused.closest('[data-job]')?.dataset.job;
-    $('jobs').replaceChildren(...jobs.map(jobRow));
-    showPicker();
-    if (rowId) {
-      const previous = Array.from($('jobs').children).find(el => el.dataset.job === rowId);
-      const buttons = Array.from(previous?.querySelectorAll('button') || []);
-      (buttons.find(b => b.title === focused.title) || buttons[0])?.focus({preventScroll:true});
-    }
+    if ($('home').hidden) showSidebar(); else showJobs(jobs);
   } catch (err) { fail('Could not load the recordings. Reload the page, or reopen the app.'); }
 }
+function showJobs(jobs) {
+  for (const id of picked) if (!jobs.some(job => job.id === id && canPick(job))) picked.delete(id);
+  if (picking && !jobs.length) pickMode(false);
+  $('pick').hidden = !jobs.length;
+  $('sortBox').hidden = jobs.length < 2;
+  const state = JSON.stringify([jobs,jobs.map(job => remembered(job.id))]);
+  if (state === listed && $('jobs').children.length === jobs.length) return;
+  listed = state;
+  $('total').textContent = jobs.length ? several(jobs.length) : '';
+  $('drop').hidden = jobs.length > 0;
+  $('hint').hidden = !jobs.length;
+  const focused = document.activeElement;
+  const rowId = focused.closest('#jobs [data-job]')?.dataset.job;
+  $('jobs').replaceChildren(...jobs.map(jobRow));
+  showPicker();
+  if (rowId) {
+    const previous = Array.from($('jobs').children).find(el => el.dataset.job === rowId);
+    const buttons = Array.from(previous?.querySelectorAll('button') || []);
+    (buttons.find(b => b.title === focused.title) || buttons[0])?.focus({preventScroll:true});
+  }
+}
+
+// MARK: The sidebar: the other recordings, next to the open one
+
+let entries = '', entryFor;
+function showSidebar() {
+  const open = path?.slice(1), state = JSON.stringify([open,library]);
+  if (state === entries) return;
+  const moved = entryFor !== open, focused = document.activeElement.closest('#list button')?.dataset.job;
+  entries = state;
+  entryFor = open;
+  $('list').replaceChildren(...library.map(job => {
+    const p = job.progress, el = button('',() => { if (job.id !== path.slice(1)) location.hash = job.id; },'entry');
+    el.dataset.job = job.id;
+    el.disabled = p.state !== 'done';
+    if (job.id === open) el.setAttribute('aria-current','true');
+    el.append(nameIn(node('strong'),job.title),node('span','num',p.state === 'done' ? shortDay(job.created) + ' · ' + spoken(job.duration) :
+      labels[p.state] + (p.state === 'running' ? ' ' + Math.floor(p.percent || 0) + '%' : '')));
+    el.title = job.title;
+    return el;
+  }));
+  if (moved) $('list').querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
+  if (focused) Array.from($('list').children).find(el => el.dataset.job === focused)?.focus({preventScroll:true});
+}
+const shortDay = date => new Date(date).toLocaleDateString('en-US',{month:'short',day:'numeric',...(new Date(date).getFullYear() !== new Date().getFullYear() && {year:'numeric'})});
+$('list').onkeydown = e => {
+  if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const all = Array.from($('list').querySelectorAll('button:not(:disabled)'));
+  const next = all[all.indexOf(document.activeElement) + (e.key === 'ArrowUp' ? -1 : 1)];
+  if (next) { next.focus(); next.click(); }
+};
+function toggleSidebar(on = !$('reader').classList.contains('side')) {
+  if ($('reader').hidden) return;
+  localStorage.setItem('sidebar',on ? 'on' : '');
+  holdPlace();
+  setSidebar(on);
+  if (on) refresh();
+}
+function setSidebar(on) {
+  $('reader').classList.toggle('side',on);
+  $('library').inert = !on;
+  $('side').setAttribute('aria-expanded',String(on));
+  tellShell();
+}
+/** The app's View menu follows this. */
+const tellShell = () => shell?.postMessage({do:'sidebar',...(!$('reader').hidden && {shown:sidebarShown()})});
+$('side').onclick = () => toggleSidebar();
+// The text wraps anew while the sidebar opens; keep the paragraph being read where it is.
+let held = null;
+function holdPlace() {
+  const box = scrollBox.getBoundingClientRect();
+  const el = Array.from($('transcript').children).find(p => p.getBoundingClientRect().bottom > box.top + 8);
+  held = el && {el,top:el.getBoundingClientRect().top};
+  clearTimeout(holdPlace.end);
+  holdPlace.end = setTimeout(() => held = null,450);
+}
+new ResizeObserver(() => { if (held?.el.isConnected) scrollBox.scrollTop += held.el.getBoundingClientRect().top - held.top; }).observe($('scroll'));
 
 let uploading = Promise.resolve();
 const stem = name => name.replace(/\.[^.]*$/,'').normalize('NFC');
@@ -461,115 +597,134 @@ function showHome() {
 }
 $('back').onclick = showHome;
 window.onhashchange = navigate;
-async function navigate() {
-  if (take) return;   // Leaving would cut off the recording on screen.
-  const token = ++generation;
-  const [id,spot] = location.hash.slice(1).split('@');
-  clearTimeout(timer);
-  clearTimeout(searchTimer);
-  $('editor').close();
-  if (!audio.paused) keepPlace();
+function quiet() {
   audio.onpause = null;
   audio.pause();
   playing(false);
   audio.onpause = paused;
-  audio.removeAttribute('src');
-  audio.load();
   sampleEnd = null;
+}
+let arrived = false, shelfAt = 0;
+async function navigate() {
+  if (take) return;   // Leaving would cut off the recording on screen.
+  const token = ++generation;
+  const [id,spot] = location.hash.slice(1).split('@');
+  const from = !arrived ? '' : !$('home').hidden ? 'home' : !$('reader').hidden ? 'reader' : '';
+  clearTimeout(searchTimer);
+  $('editor').close();
+  if (!audio.paused) keepPlace();
+  quiet();
   $('export').open = false;
-  $('reader').hidden = true;
-  $('home').hidden = !!id;
-  if (!id) {
-    document.title = 'Dialogue Recognition';
+  if (!id) return turn(from === 'reader' && 'back',() => {
+    if (token !== generation) return;
+    arrived = true;
+    quiet();
+    audio.removeAttribute('src');
+    audio.load();
     data = null;
+    $('reader').hidden = true;
+    $('home').hidden = false;
+    if (from !== 'home') $('shelf').scrollTop = shelfAt;
+    document.title = 'Dialogue Recognition';
+    tellShell();
     if ($('find').value.trim()) findAll();
-    return refresh();
-  }
+    refresh();
+  });
   try {
     if (!/^\d{8}-\d{6}-[a-zA-Z0-9]{4}$/.test(id)) throw new Error('This recording address is not valid');
-    path = '/' + id;
-    const job = await api(path);
+    const job = await api('/' + id);
     if (token !== generation) return;
     if (!job.result) throw new Error('This transcription is not finished yet');
-    data = job.result;
-    $('reader').hidden = false;
-    document.title = $('title').textContent = job.meta.title;
-    $('title').title = job.meta.title;
-    $('saving').textContent = '';
-    created = job.meta.created;
-    $('query').value = wanted;
-    wanted = '';
-    only = null;
-    $('uncertain').checked = false;
-    $('duration').textContent = clock(data.duration);
-    $('seek').max = data.duration;
-    $('seek').value = 0;
-    $('position').textContent = clock(0);
-    $('rate').value = '1';
-    audio.src = '/api/jobs' + path + '/audio';
-    audio.playbackRate = 1;
-    const format = job.meta.filename.match(/\.([a-z0-9]{1,5})$/i)?.[1];
-    $('export').querySelector('nav').replaceChildren(...[
-      ['export?format=mp4','Recording with subtitles (MP4)','One file to keep. Plays in video players such as VLC, and reopens here without transcribing again.'],
-      ['export?format=srt','Subtitles only (SRT)','Keep it next to the recording, with the same file name.'],
-      ['source','Original recording' + (format ? ` (${format.toUpperCase()})` : '')],
-      null,
-      ['export?format=docx','Word'],['export?format=txt','Plain text'],['export?format=md','Markdown'],
-      ['export?format=html','Web page (HTML)','Search and listen in a browser, without this app. Keep it next to the recording.']
-    ].map(entry => {
-      if (!entry) return node('hr');
-      const [link,label,hint] = entry, a = node('a','',label);
-      if (hint) {
-        const info = node('span','info'), tip = node('small','',hint);
-        tip.id = 'tip-' + link.split('=')[1];
-        tip.role = 'tooltip';
-        a.setAttribute('aria-describedby',tip.id);
-        info.append(icon('info'),tip);
-        info.onclick = e => { e.preventDefault(); e.stopPropagation(); };
-        a.append(info);
-      }
-      a.href = '/api/jobs' + path + '/' + link;
-      a.download = '';
-      a.dataset.link = link;
-      a.onclick = async e => {
-        e.preventDefault();
-        $('export').open = false;
-        await saves;
-        if (link.endsWith('mp4') && !await prepared(path,token)) return;
-        if (token === generation) window.location.assign(a.href);
-      };
-      return a;
-    }));
-    draw();
-    scrollBox.scrollTop = 0;
-    follow(true);
-    scrollBox.focus({preventScroll:true});
-    wave(id,'').then(() => { if (token === generation) drawMap(); }).catch(() => {});
-    const target = data.segments[spot];
-    let begin = target ? target.start : remembered(id);
-    if (begin < 5 && !target || begin > data.duration - 5) begin = 0;
-    if (begin) audio.addEventListener('loadedmetadata',() => {
-      if (token === generation && audio.currentTime === 0) audio.currentTime = begin;
-    },{once:true});
-    if (begin && !target) segments[nearest(begin)]?.scrollIntoView({block:'center'});
-    if (target) {
-      const i = matches.findIndex(m => segments[spot].contains(m[0]));
-      if (i >= 0) selectMatch(i - selected);
-      else segments[spot].scrollIntoView({block:'center'});
-      follow(true);
-    }
-    if (exportNext) $('export').querySelector(`[data-link="${exportNext}"]`).click();
-    exportNext = '';
+    await turn({home:'in',reader:'swap'}[from],() => { if (token === generation) openRecording(id,spot,job,token); });
   } catch (err) {
     if (token === generation) { showHome(); fail(err); }
   }
 }
+function openRecording(id, spot, job, token) {
+  arrived = true;
+  quiet();
+  if (!$('home').hidden) shelfAt = $('shelf').scrollTop;
+  path = '/' + id;
+  data = job.result;
+  $('home').hidden = true;
+  $('reader').hidden = false;
+  setSidebar(!!localStorage.getItem('sidebar'));
+  showSidebar();
+  if (sidebarShown()) refresh();
+  nameIn($('title'),document.title = $('title').title = job.meta.title);
+  $('saving').textContent = '';
+  created = job.meta.created;
+  $('query').value = wanted;
+  wanted = '';
+  only = null;
+  $('uncertain').checked = false;
+  $('duration').textContent = clock(data.duration);
+  $('seek').max = data.duration;
+  $('seek').value = 0;
+  $('position').textContent = clock(0);
+  $('rate').value = '1';
+  audio.src = '/api/jobs' + path + '/audio';
+  audio.playbackRate = 1;
+  const format = job.meta.filename.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+  $('export').querySelector('nav').replaceChildren(...[
+    ['export?format=mp4','Recording with subtitles (MP4)','One file to keep. Plays in video players such as VLC, and reopens here without transcribing again.'],
+    ['export?format=srt','Subtitles only (SRT)','Keep it next to the recording, with the same file name.'],
+    ['source','Original recording' + (format ? ` (${format.toUpperCase()})` : '')],
+    null,
+    ['export?format=docx','Word'],['export?format=txt','Plain text'],['export?format=md','Markdown'],
+    ['export?format=html','Web page (HTML)','Search and listen in a browser, without this app. Keep it next to the recording.']
+  ].map(entry => {
+    if (!entry) return node('hr');
+    const [link,label,hint] = entry, a = node('a','',label);
+    if (hint) {
+      const info = node('span','info'), tip = node('small','',hint);
+      tip.id = 'tip-' + link.split('=')[1];
+      tip.role = 'tooltip';
+      a.setAttribute('aria-describedby',tip.id);
+      info.append(icon('info'),tip);
+      info.onclick = e => { e.preventDefault(); e.stopPropagation(); };
+      a.append(info);
+    }
+    a.href = '/api/jobs' + path + '/' + link;
+    a.download = '';
+    a.dataset.link = link;
+    a.onclick = async e => {
+      e.preventDefault();
+      $('export').open = false;
+      await saves;
+      if (link.endsWith('mp4') && !await prepared(path,token)) return;
+      if (token === generation) window.location.assign(a.href);
+    };
+    return a;
+  }));
+  draw();
+  scrollBox.scrollTop = 0;
+  follow(true);
+  if (!document.activeElement.closest('#list')) scrollBox.focus({preventScroll:true});
+  wave(id,'').then(() => { if (token === generation) drawMap(); }).catch(() => {});
+  const target = data.segments[spot];
+  let begin = target ? target.start : remembered(id);
+  if (begin < 5 && !target || begin > data.duration - 5) begin = 0;
+  if (begin) audio.addEventListener('loadedmetadata',() => {
+    if (token === generation && audio.currentTime === 0) audio.currentTime = begin;
+  },{once:true});
+  if (begin && !target) segments[nearest(begin)]?.scrollIntoView({block:'center'});
+  if (target) {
+    const i = matches.findIndex(m => segments[spot].contains(m[0]));
+    if (i >= 0) selectMatch(i - selected);
+    else segments[spot].scrollIntoView({block:'center'});
+    follow(true);
+  }
+  if (exportNext) $('export').querySelector(`[data-link="${exportNext}"]`).click();
+  exportNext = '';
+}
 $('rename').onclick = async () => {
-  const title = prompt('Recording title',$('title').textContent)?.trim();
+  const title = prompt('Recording title',$('title').dataset.name)?.trim();
   if (!title) return;
   try {
     await save({title});
-    document.title = $('title').textContent = $('title').title = title;
+    nameIn($('title'),document.title = $('title').title = title);
+    refresh();
   } catch (err) { fail(err); }
 };
 document.addEventListener('click',e => {
