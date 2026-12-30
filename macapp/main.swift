@@ -42,6 +42,15 @@ final class Window: NSWindow {
     }
 }
 
+/// Notices fingers on the screen, which reach the page as a mouse. It only watches, and leaves every touch to the others.
+final class Fingers: NSGestureRecognizer {
+    var noticed: () -> Void = {}
+    override func touchesBegan(with event: NSEvent) { noticed(); state = .failed }
+    override func mouseDown(with event: NSEvent) { state = .failed }
+    override func canPrevent(_ other: NSGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: NSGestureRecognizer) -> Bool { false }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply {
     var window: Window!
     var web: WKWebView!
@@ -96,6 +105,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             web.leadingAnchor.constraint(equalTo: content.leadingAnchor), web.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             note.centerXAnchor.constraint(equalTo: content.centerXAnchor), note.centerYAnchor.constraint(equalTo: content.centerYAnchor)])
         window.contentView = content
+        let fingers = Fingers()
+        fingers.allowedTouchTypes = .direct
+        fingers.noticed = { [weak self] in self?.web.evaluateJavaScript("touched()") }
+        (content.superview ?? content).addGestureRecognizer(fingers)   // The title bar lies over the page, beside it.
         window.setContentSize(NSSize(width: 1240, height: 820))
         window.center()
         window.setFrameAutosaveName("main")
@@ -262,7 +275,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// The page's icons as the system draws them. They are made on this Mac each time and not kept with the app;
     /// a browser shows the page's own drawings instead.
     func symbols() -> String {
-        let names = ["back": "chevron.left", "up": "chevron.up", "down": "chevron.down", "search": "magnifyingglass", "plus": "plus", "close": "xmark",
+        let names = ["up": "chevron.up", "down": "chevron.down", "search": "magnifyingglass", "plus": "plus", "close": "xmark",
                      "trash": "trash", "pencil": "pencil", "export": "square.and.arrow.up", "info": "info.circle", "filter": "line.3.horizontal.decrease",
                      "sound": "speaker.wave.2.fill", "split": "arrow.triangle.branch", "retry": "arrow.clockwise", "words": "character.book.closed",
                      "play": "play.fill", "pause": "pause.fill", "mic": "mic.fill", "rewind": "gobackward.5", "forward": "goforward.5",
@@ -583,10 +596,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     // MARK: Menus
 
-    @objc func newRecording() { window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('record').click()") }
-    @objc func importFiles() { if recording { return NSSound.beep() }; window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("if ($('home').hidden) showHome(); $('files').click()") }
+    @objc func newRecording() { window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("$('record').click()") }
+    @objc func importFiles() { if recording { return NSSound.beep() }; window.makeKeyAndOrderFront(nil); web.evaluateJavaScript("$('files').click()") }
     @objc func showLibrary() { NSWorkspace.shared.open(library) }
     @objc func find() { web.evaluateJavaScript("focusSearch()") }
+    @objc func findAll() { web.evaluateJavaScript("focusSearch(true)") }
     @objc func reloadPage() { if recording { NSSound.beep() } else { web.reload() } }
     @objc func zoomIn() { web.pageZoom = min(2, web.pageZoom + 0.1); fit() }
     @objc func zoomOut() { web.pageZoom = max(0.7, web.pageZoom - 0.1); fit() }
@@ -621,8 +635,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         _ = add("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("-", nil, ""),
                        ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
                        ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a"),
-                       ("-", nil, ""), ("Find", #selector(find), "f")])
-        let view = add("View", [("Show Sidebar", #selector(toggleSidebar), "s"), ("-", nil, ""), ("Zoom In", #selector(zoomIn), "+"), ("Zoom Out", #selector(zoomOut), "-"), ("Actual Size", #selector(zoomReset), "0"),
+                       ("-", nil, ""), ("Find", #selector(find), "f"), ("Find in All Recordings", #selector(findAll), "F")])
+        let view = add("View", [("Hide Sidebar", #selector(toggleSidebar), "s"), ("-", nil, ""), ("Zoom In", #selector(zoomIn), "+"), ("Zoom Out", #selector(zoomOut), "-"), ("Actual Size", #selector(zoomReset), "0"),
                        ("-", nil, ""), ("Reload", #selector(reloadPage), "r")])
         view.items[0].keyEquivalentModifierMask = [.control, .command]
         NSApp.windowsMenu = add("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
@@ -633,13 +647,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     func check() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            let script = "JSON.stringify({page: !!document.getElementById('choose'), rows: document.querySelectorAll('.job').length, search: typeof focusSearch, mic: !!(window.webkit && webkit.messageHandlers.recorder), m4a: document.createElement('audio').canPlayType('audio/mp4')})"
+            let script = "JSON.stringify({page: !!document.getElementById('choose'), rows: document.querySelectorAll('#list .entry').length, search: typeof focusSearch, mic: !!(window.webkit && webkit.messageHandlers.recorder), m4a: document.createElement('audio').canPlayType('audio/mp4')})"
             self.web.evaluateJavaScript(script) { value, error in
                 self.report = ["url": self.base?.absoluteString ?? "", "page": value ?? "\(String(describing: error))",
                                "ownServer": self.server?.isRunning ?? false]
                 if testSound != nil { return self.checkRecording() }
                 if testFolder == nil { return self.finish(self.report) }
-                self.web.evaluateJavaScript("location.hash = document.querySelector('.job').dataset.job; setTimeout(() => document.querySelector('#export a').click(), 1500)")
+                self.web.evaluateJavaScript("open(document.querySelector('#list .entry').dataset.job); setTimeout(() => document.querySelector('#export a').click(), 1500)")
             }
         }
     }

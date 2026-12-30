@@ -75,9 +75,13 @@ async function startRecording() {
   } finally { $('record').disabled = false; $('record').classList.remove('starting'); }
   clearTimeout(timer);
   generation++;   // A change of screens that is still under way must not come back over this one.
-  settle();
+  drag?.end();
+  loading = false;
+  if (!audio.paused) keepPlace();
+  quiet();
   $('error').hidden = true;
-  $('home').hidden = $('reader').hidden = true;
+  $('app').hidden = true;
+  tellShell();
   $('recorder').hidden = false;
   $('takeTitle').textContent = document.title = t.title;
   $('takeInfo').textContent = t.device || '';
@@ -132,7 +136,8 @@ async function send(t) {
       if (misses > 3) $('error').hidden = true;
       misses = 0;
     } catch (err) {
-      if (err.status === 409) { leave(t); return fail('The recording was ended elsewhere. What was recorded is in your library.'); }
+      if (t.ending) return;
+      if (err.status === 409) { leave(t,t.id); return fail('The recording was ended elsewhere. What was recorded is in your library.'); }
       if (++misses === 4) fail(err.status === 507 ? err : 'Saving is delayed. Keep this window open; the sound is kept and saved as soon as possible.');
     }
     await wait(500);
@@ -223,9 +228,7 @@ function drawWave(t,now) {
     const tall = Math.max(1,Math.pow(t.levels[i],1.7) * (ruler - 26));
     pen.roundRect(x(i * STEP),centre - tall / 2,1,tall,.5);
   }
-  pen.globalAlpha = t.paused ? .45 : 1;
   pen.fill();
-  pen.globalAlpha = 1;
   // What is still to come
   pen.fillStyle = color('--line');
   pen.beginPath();
@@ -269,12 +272,15 @@ function release(t) {
   t.stream?.getTracks().forEach(track => { track.onended = null; track.stop(); });
   t.context?.close().catch(() => {});
 }
-function leave(t) {
+/** Goes on with the new recording, or with the one that was open before. */
+function leave(t, id) {
   t.ending = true;
   release(t);
   take = null;
   $('recorder').hidden = true;
-  showHome();
+  $('app').hidden = false;
+  if (id) history.replaceState(null,'','#' + id);
+  navigate();
 }
 async function finishRecording() {
   const t = take;
@@ -291,7 +297,7 @@ async function finishRecording() {
       catch (err) { if (i > 5) throw err; await wait(700); }
     }
     await api(t.path + '/stop','POST');
-    leave(t);
+    leave(t,t.id);
     keep(t);
   } catch (err) {
     if (/Nothing was recorded|already ended/.test(err.message)) leave(t);
@@ -304,8 +310,9 @@ async function discardRecording() {
   if (!t || t.ending) return;
   await pause(true);
   if (!confirm('Discard this recording? It is moved to the Trash.')) return before || pause(false);
+  t.ending = true;   // Ends the loops, so that nothing more is sent to it.
   try { await api(t.path + '/discard','POST'); leave(t); }
-  catch (err) { fail(err); }
+  catch (err) { t.ending = false; send(t); listen(t); fail(err); }
 }
 $('record').onclick = startRecording;
 $('pause').onclick = () => pause(!take.paused);
@@ -382,7 +389,7 @@ async function finishSaving(k) {
   $('keep').close();
   // The transcript opens and saves the file the same way its Export menu does.
   exportNext = linkFor(format);
-  location.hash = k.id;
+  open(k.id);
 }
 $('keepForm').onsubmit = e => {
   e.preventDefault();

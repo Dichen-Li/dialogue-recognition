@@ -13,7 +13,7 @@ function button(text, run, cls) {
   return el;
 }
 function icon(name) {
-  const svg = $('back').firstElementChild.cloneNode(true);
+  const svg = $('side').firstElementChild.cloneNode(true);
   svg.firstElementChild.setAttribute('href','#i-' + name);
   return svg;
 }
@@ -51,6 +51,12 @@ function fitName(el) {
   while (low < high) { const n = (low + high + 1) >> 1; if (ruler.measureText(keep(n)).width * scale <= room - 1) low = n; else high = n - 1; }
   do text.textContent = keep(low); while (text.scrollWidth > room && --low > 1);
 }
+/** A covered window draws nothing, so what moves or fades in would stay at its start: a clock ends it as well. */
+function animate(el, frames, duration, easing) {
+  if (document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  const move = el.animate(frames,{duration,easing});
+  setTimeout(() => move.cancel(),duration + 60);
+}
 function spoken(seconds) {
   const n = Math.round(seconds || 0), h = Math.floor(n / 3600), m = Math.floor(n % 3600 / 60);
   return h ? `${h}h ${m}m` : m ? `${m}m ${n % 60}s` : `${n}s`;
@@ -84,7 +90,7 @@ function fitWindow(room, zoom) {
   unit = 1 / zoom;
   document.documentElement.style.setProperty('--room',room + 'px');
   document.documentElement.style.setProperty('--unit',unit);
-  document.querySelectorAll('.bar').forEach(bar => bar.style.zoom = unit);
+  document.querySelectorAll('.bar,#side').forEach(el => el.style.zoom = unit);
 }
 // The page covers the title bar, so its empty parts do what a title bar does.
 if (shell) document.addEventListener('mousedown',e => {
@@ -94,48 +100,24 @@ if (shell) document.addEventListener('mousedown',e => {
   shell.postMessage({do:e.detail === 2 ? 'double' : 'drag'});
 });
 
-/** Changes the screen: 'in' and 'back' move it sideways, 'swap' only fades. The screens themselves move,
-    because the browser's own picture of a transcript of several hours comes out empty. */
-let settle = () => {};
-function turn(way, change) {
-  settle();
-  if (!way || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return change();
-  const time = {duration:380,easing:'cubic-bezier(.3,.45,.1,1)',fill:'both'};
-  if (way === 'swap') {
-    change();
-    $('reader').querySelector('.layout').animate({opacity:[0,1]},{duration:180,easing:'ease-out'});
-    return;
-  }
-  const home = $('home'), reader = $('reader'), leaving = way === 'in' ? home : reader;
-  leaving.classList.add('leaving');   // Still drawn, although it is already hidden for everything else.
-  // Nothing can be clicked meanwhile. (Making the page inert would restyle thousands of passages first.)
-  const cover = node('div','cover'), moves = [];
-  document.body.append(cover);
-  settle = () => {
-    settle = () => {};
-    clearTimeout(end);
-    leaving.classList.remove('leaving');
-    cover.remove();
-    moves.forEach(move => move.cancel());
-  };
-  const end = setTimeout(() => settle(),time.duration + 60);   // A covered window draws nothing, so do not wait for its frames.
-  try { change(); } catch (err) { settle(); throw err; }
-  // Written out for each direction: played in reverse, the browser draws only half as many frames.
-  const slide = (screen, from, to, fade) => {
-    const bar = screen.querySelector('.bar');
-    // The bar stays where it is while its screen moves, and only fades.
-    moves.push(screen.animate({transform:[`translateX(${from}%)`,`translateX(${to}%)`]},time),
-      bar.animate({transform:[`translateX(${-from}%)`,`translateX(${-to}%)`]},time),
-      bar.animate({opacity:fade},{...time,duration:200,easing:'linear'}));
-  };
-  if (way === 'in') { slide(reader,100,0,[0,1]); slide(home,0,-26,[1,0]); }
-  else { slide(reader,0,100,[1,0]); slide(home,-26,0,[0,1]); }
+// MARK: Fingers
+
+/** The app calls this for each touch: the page itself is told of a mouse. Small controls then take a finger
+    from further away, and what a mouse finds by hovering is shown, until the mouse is used again. */
+let touchedAt = -Infinity;
+function touched() {
+  touchedAt = performance.now();
+  document.documentElement.classList.add('touch');
 }
+addEventListener('pointerdown',e => { if (e.pointerType === 'touch') touched(); },true);
+addEventListener('pointermove',e => {
+  if (e.pointerType !== 'touch' && !e.buttons && (e.movementX || e.movementY) && performance.now() - touchedAt > 1000) document.documentElement.classList.remove('touch');
+},true);
 
 // Where each recording was left, so hours of audio need not be found again.
 function remembered(id) { return Number(localStorage.getItem('at-' + id)) || 0; }
 
-let timer, listRequest = 0, listed = '';
+let timer, listRequest = 0;
 const labels = {recording:'Recording', queued:'Waiting', running:'Transcribing', done:'Done', canceled:'Canceled',
   error:'Failed', interrupted:'Interrupted'};
 function meter(percent) {
@@ -144,13 +126,6 @@ function meter(percent) {
   bar.value = percent || 0;
   bar.setAttribute('aria-label','Progress');
   return bar;
-}
-function statusBlock(left, right, percent) {
-  const box = node('div','job-status'), line = node('div');
-  line.append(node('span','',left),node('span','num',right));
-  box.append(line);
-  if (percent != null) box.append(meter(percent));
-  return box;
 }
 // MARK: Waveforms: how loud, and in the colour of whoever speaks
 
@@ -199,81 +174,6 @@ function drawBars(canvas, found, wide, high, thick, gap, tint) {
 }
 const colour = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
 const tone = n => colour('abcdef'[n % 6]);
-const watching = new IntersectionObserver(seen => {
-  for (const {target,isIntersecting} of seen) if (isIntersecting) { watching.unobserve(target); fillThumb(target); }
-});
-let measuring = Promise.resolve();
-function thumb(job) {
-  const canvas = node('canvas','thumb'), version = '|' + (job.people || []).join('|');
-  canvas.setAttribute('aria-hidden','true');
-  canvas.dataset.id = job.id;
-  canvas.dataset.version = version;
-  paintThumb(canvas);
-  if (job.progress.state === 'done' && !waves.has(job.id + version)) watching.observe(canvas);
-  return canvas;
-}
-function paintThumb(canvas) {
-  const found = waves.get(canvas.dataset.id + canvas.dataset.version), quiet = colour('line');
-  drawBars(canvas,found,116,34,1,1,who => [who < 0 ? quiet : tone(who),1]);
-}
-function fillThumb(canvas) {
-  measuring = measuring.then(async () => {
-    if (!canvas.isConnected) return;
-    await wave(canvas.dataset.id,canvas.dataset.version);
-    // The list may have been drawn again while waiting.
-    for (const el of document.querySelectorAll('.thumb')) if (el.dataset.id === canvas.dataset.id) paintThumb(el);
-  }).catch(() => {});
-}
-
-function row(title, subtitle, open) {
-  const el = node('article','job'), info = node('div','job-info');
-  info.append(nameIn(open ? button('',open,'name') : node('strong','name'),title),node('p','',subtitle));
-  el.append(info);
-  return el;
-}
-function jobRow(job) {
-  const p = job.progress, done = p.state === 'done';
-  const busy = ['running','queued'].includes(p.state);
-  const heard = done ? remembered(job.id) : 0;
-  let detail = day(job.created);
-  if (done) detail = (job.people.length > 4 ? job.people.length + ' speakers' : job.people.join(', ')) +
-    (heard > 5 ? ' · Listened to ' + clock(heard) : '');
-  if (p.error) detail = p.error;
-  const el = row(job.title,detail,!busy && p.state !== 'recording' && (e => openOrPick(e,job)));
-  if (p.error) el.querySelector('p').className = 'problem';
-  el.dataset.job = job.id;
-  el.prepend(node('span','tick'),thumb(job));
-  el.querySelector('.tick').append(icon('check'));
-  const actions = node('div','line'), prefix = '/' + job.id;
-  function action(name, label, path, method = 'POST') {
-    return iconButton(name,label,async e => {
-      if (method === 'DELETE' && !confirm('Move “' + job.title + '” and its transcript to the Trash?')) return;
-      e.currentTarget.disabled = true;
-      try { await api(prefix + path,method); }
-      catch (err) { fail(err); }
-      refresh();
-    },method === 'DELETE' ? 'trash' : '');
-  }
-  if (done) {
-    el.classList.add('ready');
-    el.append(node('span','num',spoken(job.duration)),node('span','num',day(job.created)));
-  } else if (busy) {
-    const left = p.state === 'running' ? p.message || labels.running : labels.queued;
-    const right = p.eta_seconds != null && p.state === 'running' ? spoken(p.eta_seconds) + ' left' :
-      p.state === 'running' ? Math.floor(p.percent || 0) + '%' : '';
-    el.append(statusBlock(left,right,p.state === 'running' ? p.percent : null));
-  } else el.append(statusBlock(labels[p.state],''));
-  if (p.state === 'recording') actions.append(action('close','End recording','/stop'));
-  else if (busy) actions.append(action('close','Cancel','/cancel'));
-  else {
-    if (!done) actions.append(action('retry','Resume','/resume'));
-    actions.append(action('trash','Move to Trash','','DELETE'));
-  }
-  el.append(actions);
-  showPicked(el);
-  return el;
-}
-
 // MARK: Several recordings at once
 
 let library = [], picking = false, lastPicked = null, bulk = null;
@@ -282,9 +182,14 @@ const canPick = job => !['running','queued','recording'].includes(job.progress.s
 const chosen = () => library.filter(job => picked.has(job.id));
 const several = n => n === 1 ? '1 recording' : n + ' recordings';
 function openOrPick(e, job) {
-  if (!picking && !e.metaKey && !e.shiftKey) { if (job.progress.state === 'done') location.hash = job.id; return; }
-  if (bulk) return;
-  if (!picking) pickMode(true);
+  if (!picking && !e.metaKey && !e.shiftKey) { if (job.id !== opened()) open(job.id); return; }
+  if (bulk || !canPick(job)) return;
+  if (!picking) {
+    pickMode(true);
+    // As elsewhere on the Mac, the recording that is open is already part of the selection.
+    const current = library.find(one => one.id === opened());
+    if (current && current.id !== job.id && canPick(current)) picked.add(lastPicked = current.id);
+  }
   const all = library.filter(canPick).map(j => j.id), from = all.indexOf(lastPicked), to = all.indexOf(job.id);
   if (e.shiftKey && from >= 0) for (const id of all.slice(Math.min(from,to),Math.max(from,to) + 1)) picked.add(id);
   else if (!picked.delete(job.id)) picked.add(job.id);
@@ -295,29 +200,28 @@ function pickMode(on) {
   picking = on;
   picked.clear();
   lastPicked = null;
-  $('home').classList.toggle('picking',on);
+  $('app').classList.toggle('picking',on);
   $('pick').textContent = on ? 'Done' : 'Select';
   showPicker();
 }
 function showPicked(el) {
-  const name = el.querySelector('button.name'), on = picked.has(el.dataset.job);
+  const on = picked.has(el.dataset.job);
   el.classList.toggle('picked',on);
-  if (!name) return;
-  if (picking) { name.setAttribute('role','checkbox'); name.setAttribute('aria-checked',String(on)); }
-  else { name.removeAttribute('role'); name.removeAttribute('aria-checked'); }
+  if (picking) { el.setAttribute('role','checkbox'); el.setAttribute('aria-checked',String(on)); }
+  else { el.removeAttribute('role'); el.removeAttribute('aria-checked'); }
 }
 function showPicker() {
   const n = picked.size, all = library.filter(canPick).length, ready = chosen().filter(job => job.progress.state === 'done').length;
   $('picker').hidden = !picking;
-  $('record').hidden = picking;
-  $('picked').textContent = bulk ? bulk.text : n ? n + ' selected' : 'Select recordings';
-  $('pickAll').textContent = n && n === all ? 'Select none' : 'Select all';
+  $('tools').hidden = picking;
+  $('picked').textContent = bulk ? bulk.text : n + ' selected';
+  $('pickAll').textContent = n && n === all ? 'None' : 'All';
   for (const id of ['pickAll','pickSave','pickTrash']) $(id).hidden = !!bulk;
   $('pickStop').hidden = !bulk?.stoppable;
   $('pick').disabled = !!bulk || !$('found').hidden;
   $('pickSave').disabled = !ready;
   $('pickTrash').disabled = !n;
-  document.querySelectorAll('#jobs .job').forEach(showPicked);
+  document.querySelectorAll('#list .entry').forEach(showPicked);
 }
 $('pick').onclick = () => pickMode(!picking);
 $('pickAll').onclick = () => {
@@ -346,11 +250,12 @@ async function each(jobs, verb, stoppable, work) {
   await refresh();
 }
 $('pickStop').onclick = () => { if (bulk) { bulk.stopped = true; $('pickStop').disabled = true; } };
+const toTrash = title => 'Move “' + title + '” and its transcript to the Trash?';
 $('pickTrash').onclick = async () => {
   const jobs = chosen();
   if (!jobs.length || bulk) return;
-  if (!confirm(jobs.length === 1 ? 'Move “' + jobs[0].title + '” and its transcript to the Trash?' :
-    `Move ${jobs.length} recordings and their transcripts to the Trash?`)) return;
+  if (!confirm(jobs.length === 1 ? toTrash(jobs[0].title) : `Move ${jobs.length} recordings and their transcripts to the Trash?`)) return;
+  if (picked.has(opened())) quiet();
   await each(jobs,'Moving',false,job => api('/' + job.id,'DELETE'));
 };
 // In the app, the window asks for the folder and writes there; a browser puts files in its downloads folder.
@@ -384,7 +289,7 @@ $('bulkForm').onsubmit = async e => {
   if (files) await files.postMessage({do:'done'});
 };
 document.addEventListener('keydown',e => {
-  if (!picking || $('home').hidden || bulk || document.querySelector('dialog[open]') || e.target.matches('input,textarea')) return;
+  if (!picking || $('app').hidden || bulk || document.querySelector('dialog[open]') || e.target.matches('input,textarea')) return;
   if (e.key === 'Escape') pickMode(false);
   else if (e.metaKey && e.key.toLowerCase() === 'a') { if (picked.size < library.filter(canPick).length) $('pickAll').click(); }
   else if (e.key === 'Backspace' || e.key === 'Delete') $('pickTrash').click();
@@ -397,96 +302,225 @@ const lengthOf = job => job.duration ?? (canPick(job) ? -1 : Infinity);   // Sti
 /** The server sends the newest first. */
 function arrange(jobs) {
   const by = {oldest:() => jobs.reverse(),name:() => jobs.sort((a,b) => collator.compare(a.title,b.title)),
-    longest:() => jobs.sort((a,b) => lengthOf(a) === lengthOf(b) ? 0 : lengthOf(b) - lengthOf(a))};
+    longest:() => jobs.sort((a,b) => lengthOf(a) === lengthOf(b) ? 0 : lengthOf(b) - lengthOf(a)),
+    custom:() => jobs.sort((a,b) => (a.place ?? -1) - (b.place ?? -1))};   // New recordings come first until they are dragged.
   return by[$('sort').value]?.() || jobs;
 }
 $('sort').value = localStorage.getItem('sort') || 'newest';
 if (!$('sort').value) $('sort').value = 'newest';
-$('sort').onchange = () => { localStorage.setItem('sort',$('sort').value); refresh(); };
+$('sort').onchange = () => {
+  // Without an order of one's own yet, it starts as what is on screen.
+  if ($('sort').value === 'custom' && library.every(job => job.place == null)) return reorder(library.map(job => job.id));
+  localStorage.setItem('sort',$('sort').value);
+  refresh();
+};
+async function reorder(ids) {
+  for (const job of library) job.place = ids.indexOf(job.id);
+  $('sort').value = 'custom';
+  localStorage.setItem('sort','custom');
+  arrange(library);
+  showList();
+  listRequest++;   // A list asked for before this has the old order.
+  try { await api('/api/order','POST',ids); }
+  catch (err) { fail(err); }
+  refresh();
+}
 
-const sidebarShown = () => !$('reader').hidden && $('reader').classList.contains('side');
+// MARK: The sidebar: all recordings, next to the open one
+
+const opened = () => path?.slice(1);
 async function refresh() {
   clearTimeout(timer);
-  if ($('home').hidden && !sidebarShown()) return;
+  if (take || drag) return;
   const request = ++listRequest;
-  try {
-    const jobs = arrange(await api(''));
-    if (request !== listRequest || $('home').hidden && !sidebarShown()) return;
-    // Keep looking even when nothing is running: the command line adds recordings too.
-    timer = setTimeout(refresh,jobs.some(job => ['queued','running'].includes(job.progress.state)) ? 1500 : 4000);
-    library = jobs;
-    if ($('home').hidden) showSidebar(); else showJobs(jobs);
-  } catch (err) { fail('Could not load the recordings. Reload the page, or reopen the app.'); }
-}
-function showJobs(jobs) {
+  let jobs;
+  try { jobs = arrange(await api('')); }
+  catch (err) { return fail('Could not load the recordings. Reload the page, or reopen the app.'); }
+  if (request !== listRequest || take || drag) return;
+  // Keep looking even when nothing is running: the command line adds recordings too.
+  timer = setTimeout(refresh,jobs.some(job => ['queued','running'].includes(job.progress.state)) ? 1500 : 4000);
+  const at = library.findIndex(job => job.id === opened());
+  library = jobs;
   for (const id of picked) if (!jobs.some(job => job.id === id && canPick(job))) picked.delete(id);
   if (picking && !jobs.length) pickMode(false);
-  $('pick').hidden = !jobs.length;
-  $('sortBox').hidden = jobs.length < 2;
-  const state = JSON.stringify([jobs,jobs.map(job => remembered(job.id))]);
-  if (state === listed && $('jobs').children.length === jobs.length) return;
-  listed = state;
-  $('total').textContent = jobs.length ? several(jobs.length) : '';
-  $('drop').hidden = jobs.length > 0;
-  $('hint').hidden = !jobs.length;
-  const focused = document.activeElement;
-  const rowId = focused.closest('#jobs [data-job]')?.dataset.job;
-  $('jobs').replaceChildren(...jobs.map(jobRow));
-  showPicker();
-  if (rowId) {
-    const previous = Array.from($('jobs').children).find(el => el.dataset.job === rowId);
-    const buttons = Array.from(previous?.querySelectorAll('button') || []);
-    (buttons.find(b => b.title === focused.title) || buttons[0])?.focus({preventScroll:true});
-  }
+  showList();
+  if (loading) return;
+  const job = jobs.find(job => job.id === opened());
+  if (job) { if (!$('state').hidden) job.progress.state === 'done' ? navigate() : showProgress(job); return; }
+  // Nothing is open, or it is gone: go on with the recording that took its place in the list.
+  if (!jobs.length) return closeRecording('drop');
+  const last = localStorage.getItem('open');
+  open((at >= 0 ? jobs[Math.min(at,jobs.length - 1)] : jobs.find(job => job.id === last) ||
+    jobs.find(job => job.progress.state === 'done') || jobs[0]).id);
 }
-
-// MARK: The sidebar: the other recordings, next to the open one
-
 let entries = '', entryFor;
-function showSidebar() {
-  const open = path?.slice(1), state = JSON.stringify([open,library]);
-  if (state === entries) return;
-  const moved = entryFor !== open, focused = document.activeElement.closest('#list button')?.dataset.job;
+function showList() {
+  const now = opened(), state = JSON.stringify([now,library]);
+  $('pick').hidden = !library.length;
+  $('sortBox').hidden = library.length < 2;
+  $('total').textContent = library.length || '';
+  if (state === entries) return showPicker();
+  const moved = entryFor !== now, focused = document.activeElement.closest('#list .entry')?.dataset.job;
   entries = state;
-  entryFor = open;
-  $('list').replaceChildren(...library.map(job => {
-    const p = job.progress, el = button('',() => { if (job.id !== path.slice(1)) location.hash = job.id; },'entry');
-    el.dataset.job = job.id;
-    el.disabled = p.state !== 'done';
-    if (job.id === open) el.setAttribute('aria-current','true');
-    el.append(nameIn(node('strong'),job.title),node('span','num',p.state === 'done' ? shortDay(job.created) + ' · ' + spoken(job.duration) :
-      labels[p.state] + (p.state === 'running' ? ' ' + Math.floor(p.percent || 0) + '%' : '')));
-    el.title = job.title;
-    return el;
-  }));
+  entryFor = now;
+  $('list').replaceChildren(...library.map(entry));
+  showPicker();
   if (moved) $('list').querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
-  if (focused) Array.from($('list').children).find(el => el.dataset.job === focused)?.focus({preventScroll:true});
+  if (focused) entryOf(focused)?.focus({preventScroll:true});
+}
+const entryOf = id => Array.from($('list').children).find(el => el.dataset.job === id);
+function entry(job) {
+  const p = job.progress, el = button('',e => openOrPick(e,job),'entry'), tick = node('span','tick');
+  el.dataset.job = job.id;
+  el.draggable = true;
+  if (job.id === opened()) el.setAttribute('aria-current','true');
+  tick.append(icon('check'));
+  el.append(tick,nameIn(node('strong'),job.title),node('span','num' + (p.state === 'error' ? ' problem' : ''),
+    p.state === 'done' ? shortDay(job.created) + ' · ' + spoken(job.duration) :
+    p.state === 'running' ? (p.eta_seconds != null ? spoken(p.eta_seconds) + ' left' : labels.running + ' ' + Math.floor(p.percent || 0) + '%') : labels[p.state]));
+  if (p.state === 'running') el.append(meter(p.percent));
+  if (!canPick(job)) el.classList.add('busy');
+  const heard = remembered(job.id);
+  el.title = [job.title,job.people?.join(', '),heard > 5 && 'Listened to ' + clock(heard),p.error].filter(Boolean).join('\n');
+  return el;
 }
 const shortDay = date => new Date(date).toLocaleDateString('en-US',{month:'short',day:'numeric',...(new Date(date).getFullYear() !== new Date().getFullYear() && {year:'numeric'})});
 $('list').onkeydown = e => {
   if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
   e.preventDefault();
   e.stopPropagation();
-  const all = Array.from($('list').querySelectorAll('button:not(:disabled)'));
+  const all = Array.from($('list').children);
   const next = all[all.indexOf(document.activeElement) + (e.key === 'ArrowUp' ? -1 : 1)];
-  if (next) { next.focus(); next.click(); }
+  if (next) { next.focus(); if (!picking) next.click(); }
 };
-function toggleSidebar(on = !$('reader').classList.contains('side')) {
-  if ($('reader').hidden) return;
-  localStorage.setItem('sidebar',on ? 'on' : '');
+function toggleSidebar(on = !$('app').classList.contains('side')) {
+  if ($('app').hidden) return;
+  localStorage.setItem('sidebar',on ? 'on' : 'off');
   holdPlace();
   setSidebar(on);
-  if (on) refresh();
 }
 function setSidebar(on) {
-  $('reader').classList.toggle('side',on);
+  $('app').classList.toggle('side',on);
   $('library').inert = !on;
   $('side').setAttribute('aria-expanded',String(on));
   tellShell();
 }
 /** The app's View menu follows this. */
-const tellShell = () => shell?.postMessage({do:'sidebar',...(!$('reader').hidden && {shown:sidebarShown()})});
+const tellShell = () => shell?.postMessage({do:'sidebar',...(!$('app').hidden && {shown:$('app').classList.contains('side')})});
 $('side').onclick = () => toggleSidebar();
+
+const widest = () => Math.max(220,Math.min(440,innerWidth * .4));
+function setSide(width) { document.documentElement.style.setProperty('--side',Math.round(Math.max(220,Math.min(widest(),width))) + 'px'); }
+const usual = 272;
+setSide(Number(localStorage.getItem('side')) || usual);
+addEventListener('resize',() => setSide(Number(localStorage.getItem('side')) || usual));
+$('edge').onpointerdown = e => {
+  if (e.button) return;
+  const from = $('library').offsetWidth - e.clientX, work = new AbortController(), {signal} = work;
+  $('edge').setPointerCapture(e.pointerId);
+  $('app').classList.add('sizing');
+  holdPlace();
+  clearTimeout(holdPlace.end);
+  $('edge').addEventListener('pointermove',move => setSide(from + move.clientX),{signal});
+  for (const end of ['pointerup','pointercancel']) $('edge').addEventListener(end,() => {
+    work.abort();
+    held = null;
+    $('app').classList.remove('sizing');
+    localStorage.setItem('side',$('library').offsetWidth);
+  },{signal});
+};
+$('edge').ondblclick = () => { localStorage.removeItem('side'); setSide(usual); };
+
+// MARK: Dragging recordings into an order of one's own
+
+let drag = null;
+// The system's own drag and drop: a mouse starts it at once, a finger after holding still, and Escape ends it.
+$('list').addEventListener('dragstart',e => {
+  const held = e.target.closest?.('.entry');
+  if (!held || bulk || library.length < 2) return e.preventDefault();
+  // A selected recording takes the other selected ones along.
+  const ids = picked.has(held.dataset.job) ? library.map(job => job.id).filter(id => picked.has(id)) : [held.dataset.job];
+  const card = node('div','card'), line = node('div','insert'), box = $('shelf');
+  card.append(icon('wave'),node('span','',held.querySelector('.cut').dataset.name));
+  if (ids.length > 1) card.append(node('b','',ids.length));
+  document.body.append(card,line);
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('application/x-recordings',ids.join());   // For this list only: it means nothing to other apps.
+  e.dataTransfer.setDragImage(card,18,18);
+  setTimeout(() => {   // The picture is taken after this event.
+    card.remove();
+    if (drag) for (const id of ids) entryOf(id)?.classList.add('held');
+  });
+  line.hidden = true;
+  let y = null, spot = null, frame, last, gone;
+  /** The line goes between the two rows nearest to the pointer. */
+  function mark() {
+    const area = box.getBoundingClientRect(), rows = Array.from($('list').children,el => el.getBoundingClientRect());
+    const edges = [...rows.map(r => r.top - .5),rows.at(-1).bottom + .5];
+    spot = y === null ? null : edges.reduce((best,at,i) => Math.abs(at - y) < Math.abs(edges[best] - y) ? i : best,0);
+    line.hidden = spot === null || edges[spot] < area.top - 1 || edges[spot] > area.bottom;
+    if (line.hidden) return;
+    line.style.left = rows[0].left + 'px';
+    line.style.width = rows[0].width + 'px';
+    line.style.top = Math.max(edges[spot],area.top + 4) + 'px';
+  }
+  /** Near its edge the list scrolls: faster the nearer. */
+  function roll(now) {
+    const area = box.getBoundingClientRect(), near = 44, time = Math.min(now - (last ?? now),50) / 1000;
+    const pull = y === null ? 0 : Math.max(0,y - area.bottom + near) - Math.max(0,area.top + near - y);
+    if (pull) {
+      box.scrollTop += Math[pull > 0 ? 'ceil' : 'floor'](Math.max(-1,Math.min(1,pull / near)) * 800 * time);
+      mark();
+    }
+    last = now;
+    frame = requestAnimationFrame(roll);
+  }
+  frame = requestAnimationFrame(roll);
+  drag = {
+    over(e) {
+      clearTimeout(gone);
+      const area = $('library').getBoundingClientRect();
+      const inside = e.clientX >= area.left && e.clientX <= area.right && e.clientY >= box.getBoundingClientRect().top - 40;
+      y = inside ? e.clientY : null;
+      e.dataTransfer.dropEffect = inside ? 'move' : 'none';
+      mark();
+    },
+    // Also sent between two rows, and then the next `over` follows at once.
+    away() { clearTimeout(gone); gone = setTimeout(() => { y = null; mark(); },120); },
+    drop() {
+      const all = library.map(job => job.id), to = spot, seen = places();
+      this.end();
+      if (to === null) return;
+      const rest = part => part.filter(id => !ids.includes(id)), order = [...rest(all.slice(0,to)),...ids,...rest(all.slice(to))];
+      if (order.every((id,i) => id === all[i])) return;
+      reorder(order);
+      glide(seen);
+    },
+    end() {
+      drag = null;
+      clearTimeout(gone);
+      cancelAnimationFrame(frame);
+      line.remove();
+      card.remove();
+      document.querySelectorAll('.held').forEach(el => el.classList.remove('held'));
+      refresh();
+    }
+  };
+});
+const places = () => new Map(Array.from($('list').children,el => [el.dataset.job,el.getBoundingClientRect().top]));
+/** The rows move from where they were seen to their new places. */
+function glide(seen) {
+  for (const [id,top] of places()) {
+    const far = seen.get(id) - top;
+    if (far) animate(entryOf(id),{transform:[`translateY(${far}px)`,'none']},220,'cubic-bezier(.3,.7,.2,1)');
+  }
+}
+for (const type of ['dragenter','dragover']) document.addEventListener(type,e => { if (drag) { e.preventDefault(); drag.over(e); } });
+document.addEventListener('dragleave',() => drag?.away());
+document.addEventListener('drop',() => drag?.drop());
+document.addEventListener('dragend',() => drag?.end());
+addEventListener('pointerdown',() => drag?.end(),true);   // Nothing can be pressed during a drag, so it is over.
+
 // The text wraps anew while the sidebar opens; keep the paragraph being read where it is.
 let held = null;
 function holdPlace() {
@@ -515,7 +549,8 @@ function addFiles(files) {
     fail(media.length ? 'A transcript has no recording with the same name. Rename them to match, or drop one pair at a time.' :
       'Drop the transcript together with its recording.');
   for (const file of media) {
-    const el = row(file.name,'Waiting to import');
+    const el = node('div','entry upload');
+    el.append(nameIn(node('strong'),file.name),node('span','num','Waiting to import'));
     $('uploads').append(el);
     uploading = uploading.then(async () => {
       let token;
@@ -532,11 +567,10 @@ function addFiles(files) {
 }
 function upload(file,words,el,token) {
   return new Promise(resolve => {
-    const status = statusBlock('Importing','0%',0), bar = status.lastChild, label = status.querySelector('.num');
-    const xhr = new XMLHttpRequest(), actions = node('div','line');
-    actions.append(iconButton('close','Cancel',() => xhr.abort()));
-    el.querySelector('p').textContent = token ? 'With its transcript' : '';
-    el.append(status,actions);
+    const bar = meter(0), label = el.querySelector('.num'), what = token ? 'Importing with its transcript ' : 'Importing ';
+    const xhr = new XMLHttpRequest();
+    label.textContent = what + '0%';
+    el.append(bar,iconButton('close','Cancel',() => xhr.abort(),'small'));
     xhr.open('POST','/api/jobs');
     xhr.setRequestHeader('X-Requested-With','transcriber');
     xhr.setRequestHeader('X-Filename',encodeURIComponent(file.name));
@@ -546,7 +580,7 @@ function upload(file,words,el,token) {
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) {
         bar.value = e.loaded * 100 / e.total;
-        label.textContent = Math.floor(bar.value) + '%';
+        label.textContent = what + Math.floor(bar.value) + '%';
       }
     };
     xhr.onload = () => {
@@ -560,23 +594,19 @@ function upload(file,words,el,token) {
 $('choose').onclick = $('import').onclick = () => $('files').click();
 $('terms').value = localStorage.getItem('terms') || '';
 $('terms').oninput = () => localStorage.setItem('terms',$('terms').value);
-$('wordsButton').onclick = () => {
-  const open = $('vocab').hidden;
-  $('vocab').hidden = !open;
-  $('wordsButton').setAttribute('aria-expanded',String(open));
-  if (open) $('terms').focus();
-};
+$('wordsButton').onclick = () => $('vocab').showModal();
+$('wordsDone').onclick = () => $('vocab').close();
 $('files').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 document.ondragover = document.ondrop = e => e.preventDefault();
 let dragging = 0;
-const carriesFiles = e => !$('home').hidden && e.dataTransfer?.types.includes('Files');
-document.addEventListener('dragenter',e => { if (carriesFiles(e)) { dragging++; $('home').classList.add('over'); } });
+const carriesFiles = e => !$('app').hidden && e.dataTransfer?.types.includes('Files');
+document.addEventListener('dragenter',e => { if (carriesFiles(e)) { dragging++; $('app').classList.add('over'); } });
 document.addEventListener('dragleave',e => {
-  if (carriesFiles(e) && --dragging <= 0) { dragging = 0; $('home').classList.remove('over'); }
+  if (carriesFiles(e) && --dragging <= 0) { dragging = 0; $('app').classList.remove('over'); }
 });
 document.addEventListener('drop',e => {
   dragging = 0;
-  $('home').classList.remove('over');
+  $('app').classList.remove('over');
   if (carriesFiles(e)) addFiles(e.dataTransfer.files);
 });
 
@@ -585,8 +615,7 @@ async function findAll() {
   clearTimeout(findTimer);
   const q = $('find').value.trim(), request = ++findRequest;
   $('found').hidden = !q;
-  $('jobs').hidden = !!q;
-  $('hint').hidden = !!q || !$('jobs').childElementCount;
+  $('list').hidden = !!q;
   if (q && picking && !bulk) pickMode(false);
   $('pick').disabled = !!q || !!bulk;
   if (!q) return;
@@ -594,16 +623,17 @@ async function findAll() {
     const groups = await api('/api/search?q=' + encodeURIComponent(q));
     if (request !== findRequest) return;
     $('found').replaceChildren(...(groups.length ? groups.map(g => {
-      const box = node('section','found'), title = node('h3','',g.title);
-      title.append(node('span','',g.total > g.hits.length ? `${g.total} matches, first ${g.hits.length} shown` : g.total === 1 ? '1 match' : g.total + ' matches'));
+      const box = node('section','found'), title = node('h3'), count = node('span','num',g.total > g.hits.length ? g.hits.length + ' of ' + g.total : g.total);
+      count.title = g.total > g.hits.length ? `${g.total} matches, first ${g.hits.length} shown` : g.total === 1 ? '1 match' : g.total + ' matches';
+      title.append(nameIn(node('strong'),g.title),count);
       box.append(title,...g.hits.map(h => {
-        const line = button('',() => { wanted = q; location.hash = g.id + '@' + h.id; },'hit');
+        const line = button('',() => { wanted = q; open(g.id + '@' + h.id); },'hit');
         const text = node('span');
         text.append(h.before,node('mark','',h.match),h.after);
         line.append(node('span','time',clock(h.start)),node('span','who',h.name),text);
         return line;
       }));
-      if (!g.hits.length) box.append(button('Open recording',() => location.hash = g.id,'hit open'));
+      if (!g.hits.length) box.append(button('Open recording',() => open(g.id),'hit open'));
       return box;
     }) : [node('p','empty found','No recording mentions “' + q + '”')]));
   } catch (err) { fail(err); }
@@ -614,11 +644,10 @@ let wanted = '', exportNext = '';
 const audio = $('audio'), scrollBox = $('scroll');
 let created, data, path, people, segments, lines, active = -1, following = true, sampleEnd = null;
 let saves = Promise.resolve(), generation = 0;
-function showHome() {
-  history.replaceState(null,'',location.pathname);
-  navigate();
+/** Opens a recording, also when it is the one on screen. */
+function open(id) {
+  if (location.hash === '#' + id) navigate(); else location.hash = id;
 }
-$('back').onclick = showHome;
 window.onhashchange = navigate;
 function quiet() {
   audio.onpause = null;
@@ -627,58 +656,103 @@ function quiet() {
   audio.onpause = paused;
   sampleEnd = null;
 }
-let arrived = false, shelfAt = 0;
+// MARK: The open recording: its transcript, or how far it is
+
+let loading = false;
+function show(pane) {
+  $('recorder').hidden = true;
+  $('app').hidden = false;
+  for (const id of ['reader','state','drop']) $(id).hidden = id !== pane;
+}
+function closeRecording(pane) {
+  quiet();
+  audio.removeAttribute('src');
+  audio.load();
+  data = null;
+  if (pane === 'drop') { path = null; setSidebar(true); }   // It has the red button.
+  document.title = 'Dialogue Recognition';
+  show(pane);
+  showList();
+}
 async function navigate() {
   if (take) return;   // Leaving would cut off the recording on screen.
-  const token = ++generation;
-  const [id,spot] = location.hash.slice(1).split('@');
-  const from = !arrived ? '' : !$('home').hidden ? 'home' : !$('reader').hidden ? 'reader' : '';
+  const token = ++generation, [id,spot] = location.hash.slice(1).split('@');
+  drag?.end();
   clearTimeout(searchTimer);
   $('editor').close();
   if (!audio.paused) keepPlace();
   quiet();
   $('export').open = false;
-  if (!id) {
-    // Have the list ready first: drawing it during the movement would hold that up.
-    const jobs = from === 'reader' && await Promise.race([api('').catch(() => null),new Promise(done => setTimeout(done,150))]);
-    if (token !== generation) return;
-    return turn(from === 'reader' && 'back',() => {
-      arrived = true;
-      quiet();
-      audio.removeAttribute('src');
-      audio.load();
-      data = null;
-      $('reader').hidden = true;
-      $('home').hidden = false;
-      if (jobs) showJobs(library = arrange(jobs));
-      if (from !== 'home') $('shelf').scrollTop = shelfAt;
-      document.title = 'Dialogue Recognition';
-      tellShell();
-      if ($('find').value.trim()) findAll();
-      refresh();
-    });
-  }
+  setSidebar(localStorage.getItem('sidebar') !== 'off');
   try {
-    if (!/^\d{8}-\d{6}-[a-zA-Z0-9]{4}$/.test(id)) throw new Error('This recording address is not valid');
-    const job = await api('/' + id);
-    if (token !== generation) return;
-    if (!job.result) throw new Error('This transcription is not finished yet');
-    turn({home:'in',reader:'swap'}[from],() => openRecording(id,spot,job,token));
+    if (id) {
+      loading = true;
+      if (!/^\d{8}-\d{6}-[a-zA-Z0-9]{4}$/.test(id)) throw new Error('This recording address is not valid');
+      const job = await api('/' + id);
+      if (token !== generation) return;
+      path = '/' + id;
+      localStorage.setItem('open',id);
+      if (job.result) openRecording(id,spot,job,token);
+      else {
+        closeRecording('state');
+        document.title = job.meta.title;
+        showProgress({...job.meta,progress:job.progress});
+      }
+    }
   } catch (err) {
-    if (token === generation) { showHome(); fail(err); }
+    if (token !== generation) return;
+    // Stay here if the recording exists; if not, `refresh` goes on with another one.
+    path = '/' + id;
+    closeRecording('state');
+    $('state').dataset.now = '';
+    $('stateName').textContent = library.find(job => job.id === id)?.title || '';
+    $('stateText').textContent = '';
+    $('stateBar').hidden = true;
+    $('stateActions').replaceChildren();
+    fail(err);
   }
+  loading = false;
+  refresh();
 }
-function openRecording(id, spot, job, token) {
-  arrived = true;
+/** A recording without a transcript yet: what is happening to it, and what can be done. */
+function showProgress(job) {
+  const p = job.progress, busy = ['running','queued'].includes(p.state), prefix = '/' + job.id;
+  const act = (text, path, cls) => button(text,async e => {
+    e.currentTarget.disabled = true;
+    try { await api(prefix + path,'POST'); }
+    catch (err) { fail(err); }
+    refresh();
+  },cls);
+  const now = JSON.stringify([job.id,job.title,p]);
+  if ($('state').dataset.now === now) return;
+  $('state').dataset.now = now;
+  $('stateName').textContent = job.title;
+  $('stateText').textContent = p.state === 'running' ? [p.message || labels.running,p.eta_seconds != null && spoken(p.eta_seconds) + ' left'].filter(Boolean).join(' · ') :
+    p.state === 'queued' ? 'Waiting for another recording to finish' : p.error || labels[p.state];
+  $('stateText').className = p.state === 'error' ? 'problem' : '';
+  $('stateBar').hidden = p.state !== 'running';
+  $('stateBar').value = p.percent || 0;
+  $('stateActions').replaceChildren(...(p.state === 'recording' ? [act('End recording','/stop')] : busy ? [act('Cancel','/cancel')] :
+    [act('Resume','/resume','primary'),button('Move to Trash',() => trash(job.id,job.title))]));
+}
+async function trash(id, title) {
+  if (!confirm(toTrash(title))) return;
   quiet();
-  if (!$('home').hidden) shelfAt = $('shelf').scrollTop;
-  path = '/' + id;
+  try { await api('/' + id,'DELETE'); }
+  catch (err) { fail(err); }
+  refresh();
+}
+$('trash').onclick = () => trash(opened(),$('title').dataset.name);
+document.addEventListener('keydown',e => {
+  if (picking || !['Backspace','Delete'].includes(e.key) || !document.activeElement.closest('#list')) return;
+  const job = library.find(job => job.id === opened());
+  if (job && canPick(job)) { e.preventDefault(); trash(job.id,job.title); }
+});
+function openRecording(id, spot, job, token) {
   data = job.result;
-  $('home').hidden = true;
-  $('reader').hidden = false;
-  setSidebar(!!localStorage.getItem('sidebar'));
-  showSidebar();
-  if (sidebarShown()) refresh();
+  if (!$('reader').hidden) animate($('reader').querySelector('.layout'),{opacity:[0,1]},180,'ease-out');
+  show('reader');
+  showList();
   nameIn($('title'),document.title = $('title').title = job.meta.title);
   $('saving').textContent = '';
   created = job.meta.created;
@@ -728,7 +802,7 @@ function openRecording(id, spot, job, token) {
   draw();
   scrollBox.scrollTop = 0;
   follow(true);
-  if (!document.activeElement.closest('#list')) scrollBox.focus({preventScroll:true});
+  if (!document.activeElement.closest('#library')) scrollBox.focus({preventScroll:true});
   wave(id,'').then(() => { if (token === generation) drawMap(); }).catch(() => {});
   const target = data.segments[spot];
   let begin = target ? target.start : remembered(id);
@@ -882,7 +956,7 @@ function drawMap() {
 }
 let mapped = {};
 new ResizeObserver(drawMap).observe($('map'));
-matchMedia('(prefers-color-scheme:dark)').addEventListener('change',() => { drawMap(); document.querySelectorAll('.thumb').forEach(paintThumb); });
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',drawMap);
 
 function drawText() {
   const filter = $('uncertain').checked;
@@ -907,7 +981,12 @@ function drawText() {
       if (s.uncertain) wrap.title = 'Speaker needs review';
       const part = (text ? (filter ? ' ' : s.prefix) : '') + s.text;
       const span = node('span','',part);
-      span.onclick = () => { if (getSelection().isCollapsed) jump(s.start); };
+      span.onclick = () => {
+        // A finger cannot hover, so its tap also shows the pencil.
+        document.querySelector('.tapped')?.classList.remove('tapped');
+        wrap.classList.add('tapped');
+        if (getSelection().isCollapsed) jump(s.start);
+      };
       const anchor = node('span','edit-anchor');
       const edit = iconButton('pencil','Edit text or speaker',() => openEditor(s),'edit');
       anchor.append(edit);
@@ -1105,17 +1184,19 @@ for (const type of ['wheel','touchmove']) {
 scrollBox.onpointerdown = e => {
   if (e.offsetX >= scrollBox.clientWidth || e.target === scrollBox) follow(false);
 };
-function focusSearch() {
-  const box = $('reader').hidden ? $('find') : $('query');
+function focusSearch(all = $('reader').hidden) {
+  if ($('app').hidden) return;
+  if (all) toggleSidebar(true);
+  const box = all ? $('find') : $('query');
   box.focus();
   box.select();
 }
 document.addEventListener('keydown',e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !$('editor').open) {
     e.preventDefault();
-    focusSearch();
+    focusSearch(e.shiftKey || undefined);
   }
-  if ($('reader').hidden || $('editor').open || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+  if ($('app').hidden || $('reader').hidden || document.querySelector('dialog[open]') || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.key === 'Escape') $('export').open = false;
   if (e.target.matches('input:not([type=range]),textarea,select,[contenteditable]')) return;
   if (e.code === 'Space') {

@@ -2,23 +2,22 @@
   color-scheme:light dark;
   --bg:#f5f5f7; --paper:#fff; --ink:#1d1d1f; --soft:#6e6e73; --faint:#86868b; --line:#e5e5ea; --hover:#efeff2;
   --red:#d70015; --warn:#8a5a0a; --hit:#ffe48f; --now:#ffb357;
-  /* Green, blue and the others below belong to speakers only. Red is for recording and playing;
-     only the playhead over the red waveform is the system's blue. The rest is black and grey. */
-  --live:color-mix(in srgb,var(--rec) 12%,var(--paper)); --ring:color-mix(in srgb,var(--ink) 38%,transparent);
-  --fill:color-mix(in srgb,var(--ink) 6%,transparent); --fill2:color-mix(in srgb,var(--ink) 11%,transparent);
+  /* The colours of --a to --f belong to speakers only. Red is for recording. Blue, in the system's own
+     shades, is for the chosen recordings, the insertion line, the playhead and the sentence it is in. The rest is black and grey, in full colours. */
+  --ring:#a1a1a6; --fill:#ebebee; --fill2:#dedee2;
   --float:0 0 0 .5px #0000001a,0 4px 12px #0000001f,0 14px 36px #0000001f;
-  --rec:#ff3b30; --head:#08f; --a:#0f766a; --b:#3f5bb5; --c:#a13d74; --d:#94630f; --e:#6a4fb0; --f:#1f6f96;
+  --rec:#ff3b30; --head:#08f; --pick:#0064e1; --here:#b3d7fe; --a:#0f766a; --b:#3f5bb5; --c:#a13d74; --d:#94630f; --e:#6a4fb0; --f:#1f6f96;
   /* The bar at the top is part of the window: 52 points high at any zoom, with room for the three buttons at its left. */
-  --unit:1; --room:0px; --bar:calc(52px*var(--unit)); --side:232px;
+  --unit:1; --room:0px; --bar:calc(52px*var(--unit)); --side:272px;
   font:14px/1.5 -apple-system,system-ui,"PingFang SC",sans-serif; color:var(--ink); background:var(--bg);
   accent-color:var(--ink);
 }
 @media (prefers-color-scheme:dark) {
   :root {
-    --bg:#141415; --paper:#1c1c1e; --ink:#f5f5f7; --soft:#a1a1a6; --faint:#86868b; --line:#303033; --hover:#2a2a2d;
+    --bg:#141415; --paper:#1c1c1e; --ink:#f5f5f7; --soft:#a1a1a6; --faint:#86868b; --line:#303033; --hover:#2a2a2d; --ring:#6e6e73; --fill:#29292c; --fill2:#3a3a3d;
     --red:#ff6961; --warn:#e0b468; --hit:#6a5918; --now:#a5641c;
     --float:0 0 0 .5px #ffffff26,0 6px 18px #0007,0 16px 40px #0006;
-    --rec:#ff453a; --head:#0091ff; --a:#66cdbb; --b:#94adff; --c:#ec9ac6; --d:#e2b566; --e:#b7a4ff; --f:#74c3e6;
+    --rec:#ff453a; --head:#0091ff; --pick:#0059d1; --here:#385575; --a:#66cdbb; --b:#94adff; --c:#ec9ac6; --d:#e2b566; --e:#b7a4ff; --f:#74c3e6;
   }
 }
 @supports (color:-apple-system-blue) { :root { --head:-apple-system-blue } }
@@ -38,10 +37,10 @@ button,select,summary,textarea,.field { background:var(--fill); border:0; border
 button,summary { display:inline-flex; align-items:center; gap:7px; height:34px; padding:0 15px; white-space:nowrap; font-weight:550; transition:background .12s,transform .12s,box-shadow .12s }
 select { height:32px; padding:0 10px }
 button:hover:not(:disabled),summary:hover { background:var(--fill2) }
-button:active:not(:disabled,.name,.hit,.timestamp,.warn),summary:active { transform:scale(.97) }
+button:active:not(:disabled,.name,.entry,.hit,.timestamp,.warn),summary:active { transform:scale(.97) }
 button:disabled { opacity:.35; cursor:default }
-.primary,#export summary { background:var(--ink); color:var(--paper) }
-.primary:hover:not(:disabled),#export summary:hover { background:color-mix(in srgb,var(--ink) 84%,var(--paper)) }
+.primary { background:var(--ink); color:var(--paper) }
+.primary:hover:not(:disabled) { background:color-mix(in srgb,var(--ink) 84%,var(--paper)) }
 .icon { width:34px; padding:0; justify-content:center; background:transparent; color:var(--soft) }
 .icon:hover:not(:disabled) { color:var(--ink) }
 .icon.small { width:26px; height:26px; border-radius:13px } .icon.small svg { width:16px; height:16px }
@@ -63,75 +62,85 @@ input[type=search]::-webkit-search-cancel-button { -webkit-appearance:none }
 
 /* The bar and the screens under it */
 main { position:fixed; inset:0 }
-.bar { position:absolute; inset:0 0 auto; z-index:3; display:flex; align-items:center; gap:8px; height:52px; padding:0 14px 0 max(18px,calc(var(--room) + 14px)); cursor:default; -webkit-user-select:none; user-select:none }
+#app { display:flex; background:var(--paper) }
+.bar { position:absolute; inset:0 0 auto; z-index:3; display:flex; align-items:center; gap:8px; height:52px; padding:0 14px 0 20px; cursor:default; -webkit-user-select:none; user-select:none }
 .bar button,.bar summary,.bar .icon { height:32px } .bar .icon:not(.small) { width:36px; border-radius:16px } .bar .icon:not(.small):hover:not(:disabled) { background:var(--fill) }
 .bar .icon.small { flex:none; height:24px; width:24px }
 .heading { flex:1; min-width:0 } .heading .line { gap:3px; height:19px }
 .heading h1 { font-size:14px; line-height:19px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .heading p { color:var(--soft); font-size:11.5px; line-height:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-#sortBox { position:relative; display:flex; align-items:center; margin:0 -4px 0 0 } #sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
+#sortBox { position:relative; display:flex; align-items:center; border-radius:13px } #sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
 #sortBox:focus-within:has(:focus-visible) { outline:2px solid var(--ring) }
-/* Both screens: the bar, a line, white paper, a line, and the main control at the foot. */
-.foot { display:flex; align-items:center; gap:8px; padding:10px 22px 11px 16px; border-top:1px solid var(--line); background:var(--paper); z-index:2 }
+/* Each side ends in its main control: recording at the left, playing at the right. */
+.foot { flex:none; display:flex; align-items:center; gap:8px; height:66px; padding:0 22px 1px 16px; border-top:1px solid var(--line); z-index:2 }
 .search { width:clamp(200px,25vw,320px); padding-right:4px; gap:4px } .search svg:first-child { margin-right:4px }
-#import,#export summary { min-width:100px; justify-content:center }
-/* The screen that is sliding out. */
-#home.leaving { display:flex!important } #reader.leaving { display:flex!important } .cover { position:fixed; inset:0; z-index:30 }
 
-/* Home */
-#home { display:flex; flex-direction:column; padding-top:var(--bar); background:var(--paper) }
-#shelf { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; border-top:1px solid var(--line) } #shelf>div { width:min(1180px,100% - 40px); margin:auto; padding:10px 0 28px }
-#pick { padding:0 11px; background:transparent; color:var(--soft) } #pick:hover:not(:disabled) { background:var(--fill); color:var(--ink) } .picking #pick { background:var(--fill2); color:var(--ink) }
-#vocab { padding:14px 16px 16px; margin:8px 0 14px; background:var(--bg); border-radius:12px } #vocab textarea { background:var(--paper) }
-#vocab label { display:block; color:var(--soft); font-size:12.5px; margin-bottom:10px }
-#wordsButton[aria-expanded=true] { background:var(--fill2)!important; color:var(--ink) }
-#uploads { margin-bottom:14px }
-.job { position:relative; display:grid; grid-template-columns:116px minmax(0,1fr) 72px 172px 74px; align-items:center; gap:18px; padding:12px; min-height:68px; border-radius:12px }
-.job+.job::before { content:""; position:absolute; top:0; left:146px; right:12px; height:1px; background:var(--line) }
-#uploads .job { grid-template-columns:minmax(0,1fr) 72px 172px 74px } #uploads .job+.job::before { left:12px }
-.thumb { width:116px; height:34px }
-/* The line above and below a highlighted row gives way to its shape. */
-.job.ready:hover { background:var(--fill) } .job:is(.ready:hover,.picked)::before,.job:is(.ready:hover,.picked)+.job::before { visibility:hidden }
-.name { display:block; max-width:100%; height:auto; padding:0; border:0; background:none!important; overflow:hidden; text-overflow:ellipsis; text-align:left; font-weight:600; font-size:14px; border-radius:0 }
-.ready .name::after,.picking button.name::after { content:""; position:absolute; inset:0; border-radius:12px }
-.ready .name:focus-visible { outline:none } .ready .name:focus-visible::after { outline:2px solid var(--ring); outline-offset:-2px }
-.job-info p { color:var(--soft); font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.job>.num { color:var(--soft); font-size:12.5px; text-align:right }
-.job .line { position:relative; justify-content:flex-end; gap:0 }
-.job-status { grid-column:-4/-2; color:var(--soft); font-size:12.5px; min-width:0 }
-.job-status div { display:flex; justify-content:space-between; gap:12px } .job-status:not(:has(progress)) div { justify-content:flex-end }
-.problem { color:var(--red)!important; white-space:normal!important }
-progress { -webkit-appearance:none; appearance:none; display:block; width:100%; height:4px; margin-top:7px; border:0; border-radius:2px; overflow:hidden; background:var(--line) }
+/* The sidebar: every recording, whatever its state */
+#library { position:relative; flex:none; width:0; background:var(--bg); transition:width .28s cubic-bezier(.3,.75,.1,1),visibility .28s; visibility:hidden } .side #library { width:var(--side); visibility:visible }
+#library>div:first-child { position:absolute; inset:0 0 0 auto; width:var(--side); padding-top:var(--bar); display:flex; flex-direction:column; overflow:hidden; border-right:1px solid var(--line) }
+#library .bar { justify-content:flex-end; padding-right:12px }
+/* The one button that stays where it is while the sidebar opens and closes. */
+#side { position:absolute; top:10px; left:max(10px,calc(var(--room) + 10px)); width:36px; height:32px; border-radius:16px; z-index:6 } #side:hover { background:var(--fill) }
+#reader .bar { padding-left:calc(max(10px,calc(var(--room) + 10px)) + 46px); transition:padding .28s cubic-bezier(.3,.75,.1,1) } .side #reader .bar { padding-left:20px }
+#edge { position:absolute; top:0; right:-4px; bottom:0; width:9px; cursor:col-resize; touch-action:none; z-index:7 }
+.sizing,.sizing * { cursor:col-resize!important; transition:none!important; -webkit-user-select:none; user-select:none }
+#library .search { flex:none; width:auto; margin:2px 12px 12px }
+.top { flex:none; gap:2px; height:28px; padding:0 12px 4px 20px } .top h2 { flex:1; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 } #total { margin-left:3px; color:var(--faint); font-weight:400 }
+#sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
+#pick { height:26px; padding:0 9px; font-size:12.5px; background:transparent; color:var(--soft) } #pick:hover:not(:disabled) { background:var(--fill); color:var(--ink) } .picking #pick { background:var(--fill2); color:var(--ink) }
+#shelf { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:2px 10px 14px }
+.entry { position:relative; display:block; transition:none; width:100%; height:auto; padding:7px 10px 8px; margin-bottom:1px; border-radius:9px; background:none; text-align:left; font-weight:400; -webkit-user-select:none; user-select:none }
+.entry:hover { background:var(--fill)!important } .entry:focus-visible { outline-offset:-2px }
+.entry strong { display:block; font-weight:550; font-size:13.5px; line-height:1.4 } .entry .num { display:block; color:var(--soft); font-size:12px; line-height:1.4; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.entry progress { margin:5px 0 2px } .problem { color:var(--red)!important }
+.entry[aria-current],.picking .entry.picked { background:var(--pick)!important; color:#fff } :is(.entry[aria-current],.picking .entry.picked) :is(.num,.problem) { color:#fff!important }
+.upload { padding-right:42px; background:none!important } .upload .icon { position:absolute; top:9px; right:8px }
+progress { -webkit-appearance:none; appearance:none; display:block; width:100%; height:4px; border:0; border-radius:2px; overflow:hidden; background:var(--line) }
 progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-progress-value { background:var(--ink); border-radius:2px; transition:width .3s }
-.trash { opacity:.55 } .job:hover .trash,.trash:focus-visible { opacity:1 } .trash:hover:not(:disabled) { color:var(--red) }
-#drop { display:grid; justify-items:center; padding:max(40px,16vh) 24px 40px; text-align:center }
-#drop svg { width:52px; height:52px; color:var(--rec) }
-#drop h2 { font-size:18px; margin-top:14px }
-#drop p { color:var(--soft); margin:5px 0 22px }
-#hint { flex:1; min-width:0; padding-left:16px; color:var(--faint); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis } .picking #hint { display:none }
-#home.over::after { content:"Release to import"; position:fixed; inset:12px; display:grid; place-items:center; font-size:20px; font-weight:600; color:var(--ink); background:color-mix(in srgb,var(--bg) 88%,transparent); border:2px solid var(--ink); border-radius:18px; z-index:9; pointer-events:none }
-.found+.found { margin-top:10px }
-.found h3 { padding:10px 12px; font-size:14px } .found h3 span { color:var(--faint); font-weight:400; margin-left:8px }
-.hit { display:grid; grid-template-columns:62px 104px 1fr; gap:14px; width:100%; height:auto; padding:8px 12px; border:0; border-radius:12px; background:none; text-align:left; white-space:normal; font-weight:400; align-items:baseline }
-.hit .time { color:var(--faint); font-size:13px } .hit .who { color:var(--soft); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.hit span:last-child { overflow-wrap:anywhere }
+.found { padding-bottom:10px } .found h3 { display:flex; gap:8px; padding:7px 10px 3px; font-size:13px; line-height:1.4 } .found h3 .num { color:var(--faint); font-weight:400 } .found h3 .cut { flex:1; font-weight:600 }
+.hit { display:grid; grid-template-columns:auto 1fr; gap:0 8px; width:100%; height:auto; padding:6px 10px 7px; border-radius:9px; background:none; text-align:left; white-space:normal; font-weight:400; font-size:13px; line-height:1.45 }
+.hit .time,.hit .who { color:var(--soft); font-size:12px } .hit .who { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.hit span:last-child { grid-column:1/-1; overflow-wrap:anywhere }
 .hit.open { display:block; color:var(--soft) }
-.empty { padding:56px 24px; text-align:center; color:var(--soft) }
+.empty { padding:56px 24px; text-align:center; color:var(--soft) } #found .empty { padding:28px 12px; font-size:13px }
+
+/* Dragged to another place, as in the Mac's own lists: a small card at the pointer and a line where it will go. */
+.held { opacity:.4 }
+.insert { position:fixed; height:2px; margin-top:-1px; border-radius:1px; background:var(--head); z-index:8; pointer-events:none }
+.insert::before { content:""; position:absolute; left:-1px; top:-3px; width:4px; height:4px; border:2px solid var(--head); border-radius:50%; background:var(--bg) }
+.card { position:fixed; left:0; top:-90px; display:flex; align-items:center; gap:7px; max-width:260px; height:36px; padding:0 13px 0 9px; border-radius:10px; background:var(--paper); box-shadow:inset 0 0 0 1px var(--line); font-size:13px; font-weight:550 }
+.card span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap } .card svg { color:var(--rec) }
+.card b { min-width:18px; padding:0 5px; border-radius:9px; background:var(--rec); color:#fff; font-size:11.5px; line-height:18px; text-align:center }
 
 /* Several recordings at once */
-.tick { display:none; width:22px; height:22px; border-radius:50%; box-shadow:inset 0 0 0 1.5px var(--faint); color:transparent; align-items:center; justify-content:center }
-.tick svg { width:14px; height:14px; stroke-width:2.6 }
-.picking #jobs .job { grid-template-columns:22px 116px minmax(0,1fr) 72px 172px 74px } .picking #jobs .job+.job::before { left:186px }
-.picking #jobs .tick { display:flex } .picking .job .line { visibility:hidden } .picking .job:not(:has(button.name)) { opacity:.45 }
-.job.picked { background:var(--hover)!important } .picked .tick { background:var(--ink); box-shadow:none; color:var(--paper) }
-#picker { flex:1; min-width:0; display:flex; align-items:center; gap:8px; height:44px; padding-left:16px }
-#picked { flex:1; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
+.tick { position:absolute; left:8px; top:50%; display:none; width:20px; height:20px; margin-top:-10px; border-radius:50%; box-shadow:inset 0 0 0 1.5px var(--faint); color:transparent; align-items:center; justify-content:center }
+.tick svg { width:13px; height:13px; stroke-width:2.6 }
+.picking .tick { display:flex } .picking #list .entry { padding-left:38px } .picking .entry[aria-current]:not(.picked) { background:none!important; color:inherit } .picking .entry[aria-current]:not(.picked) .num { color:var(--soft)!important } .picking .busy { opacity:.45 }
+.picked .tick { background:#fff; box-shadow:none; color:var(--pick) }
+#library .foot { height:96px; padding:0 12px 6px; border:0 } #tools { flex:1; display:grid; grid-template-columns:1fr auto 1fr; align-items:center } #wordsButton { justify-self:start }
+#picker { flex:1; min-width:0; display:flex; align-items:center; gap:4px } #pickAll,#pickStop { height:30px; padding:0 11px; font-size:13px }
+#picked { flex:1; min-width:0; padding-left:8px; font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #pickTrash:not(:disabled) { color:var(--red) }
 
+/* What the right side shows without a transcript */
+.pane { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:var(--bar) 32px 66px; text-align:center }
+.pane svg { width:52px; height:52px; color:var(--rec) } .pane h2 { max-width:100%; font-size:18px; margin-top:14px; overflow-wrap:anywhere } .pane p { max-width:460px; color:var(--soft); margin:5px 0 22px }
+#state progress { width:min(320px,100%); margin-bottom:24px }
+#app.over::after { content:"Release to import"; position:fixed; inset:12px; display:grid; place-items:center; font-size:20px; font-weight:600; color:var(--ink); background:color-mix(in srgb,var(--bg) 88%,transparent); border:2px solid var(--ink); border-radius:18px; z-index:9; pointer-events:none }
+
+/* Fingers: small controls take a touch from further away, without moving anything. */
+:where(.touch :is(button,summary):not(.entry,.hit,.warn)) { position:relative }
+.touch :is(button,summary):not(.entry,.hit,.warn)::after { content:""; position:absolute; inset:-4px -2px }
+.touch .icon.small::after { inset:-6px -2px } .touch .timestamp::after { inset:-10px -8px }
+.touch #edge { right:-12px; width:25px }
+/* A pencil that is not seen must not be hit. */
+.touch .seg:not(.tapped) .edit { opacity:0; pointer-events:none } .touch .seg.tapped .edit { opacity:1; width:36px; height:34px; right:-10px }
+
 /* Recording */
-#record { flex:none; width:44px; height:44px; padding:0; margin-left:auto; justify-content:center; border-radius:50%; background:var(--live) }
-#record:hover:not(:disabled) { background:color-mix(in srgb,var(--rec) 20%,var(--paper)) } #record:disabled { opacity:1 }
-#record i { width:22px; height:22px; border-radius:50%; background:var(--rec); transition:transform .16s } #record:active i { transform:scale(.88) }
+#record { width:62px; height:62px; padding:0; justify-content:center; border-radius:50%; background:var(--paper)!important; box-shadow:0 0 0 .5px rgb(0 0 0/.16),0 1px 3px rgb(0 0 0/.1) }
+@media (prefers-color-scheme:dark) { #record { background:#48484a!important; box-shadow:0 1px 3px rgb(0 0 0/.35) } }
+#record i { width:56px; height:56px; border-radius:50%; background:var(--rec); transition:transform .16s }
+#record:hover i { filter:brightness(1.06) } #record:active i { transform:scale(.93) } #record:disabled { opacity:1 }
 #record.starting i { animation:starting .9s ease-in-out infinite alternate } @keyframes starting { to { transform:scale(.8); opacity:.55 } }
 #recorder { display:flex; flex-direction:column; background:var(--paper) }
 #recorder header { display:grid; align-content:center; min-height:var(--bar); padding:0 100px; text-align:center; cursor:default; -webkit-user-select:none; user-select:none }
@@ -149,33 +158,23 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 #recorder footer { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:16px; padding:14px 24px 18px; border-top:1px solid var(--line) }
 #recorder footer button { height:40px; padding:0 20px; border-radius:20px }
 #discard { justify-self:start; color:var(--soft) } #finish { justify-self:end }
-#pause { min-width:132px; justify-content:center; color:var(--rec)!important; background:var(--live)!important }
+#pause { min-width:132px; justify-content:center; color:var(--rec)!important; background:var(--fill)!important }
 #keepName { width:100%; height:36px; padding:0 13px; background:var(--fill); border:0; border-radius:12px } #keepName:focus { outline:none }
 fieldset { border:0; margin:16px 0 0; padding:0 } legend { padding:0; margin:0 0 6px; color:var(--soft); font-size:13px }
 .formats { background:var(--fill); border-radius:12px; overflow:hidden }
 dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:center; gap:10px; margin:0; padding:8px 12px; color:var(--ink) }
 .format+.format { border-top:1px solid var(--line) } .format:hover { background:var(--fill) } .format:has(:checked) { background:var(--fill2) }
 .format input { margin:0 } .format strong { font-weight:550 } .format span { color:var(--soft) }
-#keepBar { margin-top:18px } #keepState { color:var(--soft); font-size:13px; margin-top:7px; min-height:20px }
+#keepBar { margin-top:25px } #keepState { color:var(--soft); font-size:13px; margin-top:7px; min-height:20px }
 
 /* Reader */
-#reader { display:flex; background:var(--paper) }
-#reader .bar { padding-left:max(10px,calc(var(--room) + 10px)); transition:gap .28s }
-/* The bar's buttons stay where they are; what follows moves over with the sidebar. */
-#back { margin-left:0; transition:margin .28s cubic-bezier(.3,.75,.1,1) } .side #back { margin-left:calc(var(--side) - 36px - max(10px,calc(var(--room) + 10px))) }
-#library { flex:none; width:0; overflow:hidden; background:var(--bg); transition:width .28s cubic-bezier(.3,.75,.1,1),visibility .28s; visibility:hidden } .side #library { width:calc(var(--side)*var(--unit)); visibility:visible }
-#library>div { width:calc(var(--side)*var(--unit)); height:100%; padding:calc(var(--bar) + 21px) 0 0; display:flex; flex-direction:column; border-right:1px solid var(--line) }
-#library h2 { padding:0 20px 8px; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 }
-#list { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:0 10px 14px }
-.entry { display:block; width:100%; height:auto; padding:7px 10px 8px; margin-bottom:1px; border-radius:9px; background:none; text-align:left; font-weight:400; transform:none!important }
-.entry:hover:not(:disabled) { background:var(--fill) } .entry[aria-current] { background:var(--fill2)!important } .entry:disabled { opacity:.55 } .entry:focus-visible { outline-offset:-2px }
-.entry strong { display:block; font-weight:550; font-size:13.5px; line-height:1.4; overflow:hidden; text-overflow:ellipsis } .entry .num { color:var(--soft); font-size:12px; line-height:1.4 }
+#reader { position:relative; flex:1; min-width:0; display:flex; background:var(--paper) }
 .desk { flex:1; min-width:0; display:flex; flex-direction:column; padding-top:var(--bar); container:desk/inline-size }
 #saving:not(:empty)::before { content:" · " }
 #count { color:var(--faint); font-size:12.5px; margin-right:2px }
 #export { position:relative }
 #export summary { list-style:none } #export summary::-webkit-details-marker { display:none }
-#export summary svg { width:16px; height:16px }
+#export[open] summary { background:var(--fill); color:var(--ink) }
 #export nav { position:absolute; right:0; top:40px; width:272px; padding:6px; background:var(--paper); border-radius:14px; box-shadow:var(--float); z-index:5 }
 #export a { position:relative; display:flex; align-items:center; justify-content:space-between; text-decoration:none; padding:8px 11px; border-radius:9px; font-weight:500 }
 #export a:hover { background:var(--fill) }
@@ -207,36 +206,38 @@ aside p { padding:14px 10px 0; color:var(--faint); font-size:12.5px }
 .paper-top { display:flex; justify-content:space-between; align-items:center; color:var(--faint); font-size:12.5px; padding-bottom:4px }
 .paper-top label { display:flex; align-items:center; gap:6px; color:var(--soft) } .paper-top input { margin:0 }
 .warn { display:flex; width:100%; height:auto; padding:8px 12px; margin-bottom:8px; text-align:left; white-space:normal; font-weight:400; font-size:13px; color:var(--warn); background:color-mix(in srgb,var(--warn) 9%,transparent); border-radius:12px }
-.para { display:grid; grid-template-columns:124px minmax(0,1fr); gap:0 22px; padding:13px 0; content-visibility:auto; contain-intrinsic-block-size:auto 96px }
+.para { display:grid; grid-template-columns:124px minmax(0,1fr); gap:0 22px; padding:13px 4px; margin:0 -4px; content-visibility:auto; contain-intrinsic-block-size:auto 96px }
 .para .by { padding-top:3px; min-width:0 }
 .para strong { display:block; font-weight:600; font-size:13.5px; line-height:1.45; overflow-wrap:anywhere }
 .timestamp { height:auto; padding:0; border:0; background:none!important; color:var(--faint); font-size:12.5px; font-weight:400 } .timestamp:hover { color:var(--ink) }
 .para p { font-size:16px; line-height:1.85; white-space:pre-wrap; overflow-wrap:anywhere }
 .seg { border-radius:4px; box-decoration-break:clone; -webkit-box-decoration-break:clone; cursor:pointer }
 .seg:hover { background:var(--hover) }
-.seg.current { background:var(--live); box-shadow:0 0 0 2px var(--live) }
+.seg.current { background:var(--here); box-shadow:0 0 0 2px var(--here) }
 .dotted { text-decoration:underline dotted color-mix(in srgb,var(--warn) 80%,transparent) 1.5px; text-underline-offset:5px }
 .edit-anchor { display:inline-block; position:relative; width:0; height:1em; vertical-align:middle }
 .edit { position:absolute; right:-6px; bottom:88%; width:26px; height:24px; padding:0; justify-content:center; opacity:0; border-radius:12px; color:var(--soft); background:var(--paper); box-shadow:var(--float); z-index:1 }
 .edit svg { width:14px; height:14px }
 .seg:hover .edit,.edit:focus-visible,.blank .edit { opacity:1 }
 mark { background:var(--hit); color:inherit; border-radius:2px } mark.selected { background:var(--now) }
-#follow { position:absolute; right:24px; bottom:18px; background:var(--paper)!important; box-shadow:var(--float); color:var(--rec) }
-.player .icon svg { width:26px; height:26px; stroke-width:1.5 }
-#play { width:44px; height:44px; padding:0; justify-content:center; border-radius:50%; background:var(--live); color:var(--rec) }
-#play svg { width:22px; height:22px } #play:hover:not(:disabled) { background:color-mix(in srgb,var(--rec) 20%,var(--paper)) }
+#follow { position:absolute; right:24px; bottom:18px; background:var(--pick)!important; box-shadow:var(--float); color:#fff }
+.player .icon { width:40px; height:40px; color:var(--ink) } .player .icon svg { width:28px; height:28px; stroke-width:1.5 }
+#play { width:44px; height:44px; padding:0; justify-content:center; border-radius:50%; background:none; color:var(--ink) }
+#play svg { width:34px; height:34px } #play:hover:not(:disabled) { background:var(--fill) }
 .player .time { color:var(--soft); font-size:12.5px; min-width:56px; text-align:center }
 #position { margin-left:8px }
 .track { flex:1; min-width:80px; display:grid } .track>* { grid-area:1/1 }
 #map { width:100%; height:34px; align-self:center }
-/* The playhead: the same line with two dots as while recording, in red because the waveform here is not. */
-input[type=range] { -webkit-appearance:none; appearance:none; width:calc(100% + 7px); height:44px; margin:0 -3.5px; padding:0; border:0; background:none }
+/* The playhead is a plain bar. */
+input[type=range] { -webkit-appearance:none; appearance:none; width:calc(100% + 2px); height:44px; margin:0 -1px; padding:0; border:0; background:none }
 input[type=range]::-webkit-slider-runnable-track { height:44px }
-input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:7px; height:44px; border:0; border-radius:0;
-  background:radial-gradient(circle at 50% 3.5px,var(--rec) 3px,transparent 3.5px),radial-gradient(circle at 50% calc(100% - 3.5px),var(--rec) 3px,transparent 3.5px),linear-gradient(var(--rec),var(--rec)) 50%/1.5px calc(100% - 7px) no-repeat }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:2px; height:42px; margin-top:1px; border:0; border-radius:1px; background:var(--head) }
+/* Closed, the speed is only its number, like the buttons beside it. Its menu is the system's. */
+#rate { -webkit-appearance:none; appearance:none; flex:none; width:52px; height:34px; padding:0; border-radius:10px; background:none; text-align:center; text-align-last:center; font-size:14px; font-weight:600; font-variant-numeric:tabular-nums }
+#rate:hover { background:var(--fill) }
 dialog { width:min(540px,90%); padding:24px 26px; border:0; background:var(--paper); border-radius:20px; color:var(--ink); box-shadow:var(--float),0 24px 70px #0004 }
 dialog::backdrop { background:#0b0d1059 }
-dialog h2 { font-size:17px } #bulk p { color:var(--soft); font-size:13px; margin-top:12px } dialog label { display:block; margin:14px 0 6px; color:var(--soft); font-size:13px }
+dialog h2 { font-size:17px } #vocab label { margin:6px 0 12px } #bulk p { color:var(--soft); font-size:13px; margin-top:12px } dialog label { display:block; margin:14px 0 6px; color:var(--soft); font-size:13px }
 dialog textarea { font-size:15px; line-height:1.7 } dialog select { max-width:100% } dialog .line { justify-content:flex-end; margin-top:16px }
 #editError { color:var(--red) } #editError:not(:empty) { margin-top:10px }
 @container desk (max-width:1000px) {

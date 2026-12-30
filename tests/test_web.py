@@ -236,6 +236,21 @@ class Web(unittest.TestCase):
         self.assertEqual(errors, [400])
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_custom_order(self):
+        ids = [self.upload().rsplit("/", 1)[1] for _ in range(3)]
+        places = lambda: {job["id"]: job["place"] for job in self.get(API)}
+        self.assertEqual(places(), dict.fromkeys(ids))
+        order = [ids[1], ids[2], ids[1], "20200101-000000-gone"]   # Twice, and one that is no longer there.
+        self.request("POST", "/api/order", json.dumps(order).encode(), AUTH)
+        self.assertEqual(places(), {ids[0]: None, ids[1]: 0, ids[2]: 1})
+        for wrong in ({"a": 1}, [1], ["../x"], "x"):
+            self.request("POST", "/api/order", json.dumps(wrong).encode(), AUTH, status=400)
+        self.request("POST", "/api/order", b"[]", status=403)
+        self.assertEqual(places()[ids[2]], 1)
+        for damaged in ("{", "5", "[[]]"):
+            (self.root / "order.json").write_text(damaged)
+            self.assertEqual(places(), dict.fromkeys(ids))
+
     def test_audio_ranges(self):
         path = self.upload()
         self.wait(path)

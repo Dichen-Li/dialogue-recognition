@@ -173,14 +173,21 @@ class Jobs:
             self.cache[job] = [key, export.prepare(read(job / "result.json"), edits)]
         return self.cache[job][1]
 
+    def places(self):
+        """Where the user dragged each recording to. A damaged file must not hide the recordings."""
+        try:
+            return {name: i for i, name in enumerate(read(self.root / "order.json", []))}
+        except (ValueError, TypeError):
+            return {}
+
     def listing(self):
-        items = []
+        items, places = [], self.places()
         for job in self.directories():
             status, item = progress(job), read(job / "meta.json")
             if status["state"] == "done" and (result := self.transcript(job)):
                 item.update(duration=result["duration"],
                             people=list(dict.fromkeys(s["name"] for s in result["speakers"])))
-            items.append(dict(item, progress=status))
+            items.append(dict(item, progress=status, place=places.get(job.name)))
         return sorted(items, key=lambda item: item["created"], reverse=True)
 
     def search(self, query):
@@ -623,6 +630,13 @@ class Handler(BaseHTTPRequestHandler):
             terms = vocabulary(unquote(self.headers.get("X-Hotwords", ""), errors="strict"))
             return self.json(jobs.upload(self.rfile, self.length(), name, terms, self.connection,
                                          self.headers.get("X-Transcript")), 201)
+        if path == "/api/order" and method == "POST":
+            names = json.loads(self.rfile.read(min(self.length(), 4 * 1024 * 1024)).decode("utf-8"))
+            if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(JOB_ID, n) for n in names):
+                raise Problem(400, "Invalid request")
+            with jobs.lock:
+                atomic(jobs.root / "order.json", list(dict.fromkeys(names)))
+            return self.json({"ok": True})
         if path == "/api/record" and method == "POST":
             ask = json.loads(self.rfile.read(min(self.length(), 64 * 1024)).decode("utf-8"))
             if not isinstance(ask, dict):
