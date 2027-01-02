@@ -23,6 +23,7 @@ NOTES = """examples:
   dialogue meeting.m4a
   dialogue ~/Recordings                          every recording in a folder
   dialogue meeting.m4a --format srt,docx         other formats
+  dialogue interview.m4a --speakers 2            when you know how many people speak
   dialogue *.m4a --output ~/Desktop --words "MLX, Qwen"
 
 Recordings also appear in the app. After naming the speakers there, run the same command
@@ -131,7 +132,7 @@ def write(client, job, fmt, out):
 
 
 def run(client, files, formats, folder=None, words="", overwrite=False, progress=True, jobs=JOBS, say=print,
-        started=None):
+        started=None, speakers=None):
     """Returns how many recordings failed. One bad file never stops the others.
 
     started() is called once, when the first recording is in the library."""
@@ -166,7 +167,9 @@ def run(client, files, formats, folder=None, words="", overwrite=False, progress
                 show("Importing")
                 with source.open("rb") as f:
                     job = client.call("POST", "", f, {"X-Filename": quote(source.name), "X-Hotwords": quote(words),
-                                                      "Content-Length": str(source.stat().st_size)})["id"]
+                                                      "X-Voices": str(speakers or 0), "Content-Length": str(source.stat().st_size)})["id"]
+            elif speakers:   # Recognized before without this number: once more, and the app keeps both transcripts.
+                client.call("POST", f"/{job}/voices", json.dumps({"voices": speakers}))
             if started:
                 started()
                 started = None
@@ -221,6 +224,7 @@ def main(arguments=None):
     parser.add_argument("-f", "--format", default="mp4", help="one or more of mp4, srt, docx, txt, md, html (default: mp4)")
     parser.add_argument("-o", "--output", type=Path, help="folder for the results (default: next to each recording)")
     parser.add_argument("-w", "--words", default="", help="names and terms to help recognition, separated by commas")
+    parser.add_argument("-s", "--speakers", type=int, choices=range(1, 21), metavar="N", help="how many people speak, if you know (default: find out)")
     parser.add_argument("--overwrite", action="store_true", help="replace results that already exist")
     parser.add_argument("--no-progress", action="store_true", help="print results only, without the progress bar")
     parser.add_argument("--open", action="store_true", help="also open the app to show the recording")
@@ -235,7 +239,7 @@ def main(arguments=None):
             args.output = args.output.resolve()
             args.output.mkdir(parents=True, exist_ok=True)
         failed = run(connect(), files, formats, args.output, args.words, args.overwrite, not args.no_progress,
-                     started=open_app if args.open else None)
+                     started=open_app if args.open else None, speakers=args.speakers)
         print(f"Done: {len(files) - failed} of {len(files)}")
         return 1 if failed else 0
     except (Failure, OSError, engine.JobError) as exc:

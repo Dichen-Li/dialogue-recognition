@@ -9,6 +9,8 @@ and runs on the Mac's own GPU. Once installed it works offline: recordings are n
 - Import audio or video of any length, or a recording that already has subtitles.
 - All recordings are in a sidebar. Sort them by date, name or length, or drag them into your own order.
 - Works with the mouse, the trackpad and, on a Mac with a touchscreen, with a finger.
+- Say how many people speak, if you know, when you import or record. Recognize a recording again at any time and
+  switch between the results.
 - Click any sentence to hear it, search across all recordings, rename or merge speakers, correct text.
 - Export one MP4 with the recording and its subtitles. It plays in video players such as VLC and
   opens in the app again without transcribing. SRT, Word, text, Markdown and HTML are available too.

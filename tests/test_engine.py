@@ -126,6 +126,51 @@ class SpeakerTests(unittest.TestCase):
         self.assertEqual([r["speaker"] for r in rows], ["S1", "S1", "S1", "S2", "S2"])
         self.assertTrue(rows[2]["uncertain"])
 
+    def test_people_the_speaker_model_took_for_one(self):
+        """Quick turns, partly at once: only the transcription model hears that these are two people."""
+        said = "[0.3][S01]一[2.3][2.3][S02]二[4.7][6.5][S01]三[10.4][7.9][S02]四[9.2][10.4][S02]五[11.4]"
+
+        def speakers(same, whole=True, end=12, found=diar((0, 5, "A"), (6.5, 11.4, "A"))):
+            model = Mock()
+            model.moss.return_value = moss(said)
+            model.same_voice.side_effect = same
+            part = e.transcribe_window(0, end, found, [], model, whole=whole)
+            people = part["people"]
+            shown = e.finalize(part["segments"], people, 1) if people else e.finalize(part["segments"], found["segments"])
+            self.assertEqual("".join(r["text"] for r in sorted(part["segments"], key=lambda r: r["start"])), "一二三四五")
+            return len(shown), "".join(r["speaker"][1] for r in part["segments"]), model.same_voice.call_count
+
+        self.assertEqual(speakers(lambda *_: False), (2, "12122", 1))
+        self.assertEqual(speakers(lambda *_: True), (1, "11111", 1))       # One person, split by mistake.
+        self.assertEqual(speakers(OSError)[:2], (1, "11111"))               # The check failed: the words stay.
+        self.assertEqual(speakers(lambda *_: False, whole=False), (1, "11111", 0))
+        both = dict(diar((0, 5, "A"), (6.5, 11.4, "A"), (6.5, 10, "B")), exclusive_segments=[(0, 5, "A"), (6.5, 11.4, "A")])
+        self.assertEqual(speakers(None, found=both), (2, "12122", 0))       # Both models heard two people.
+
+    def test_no_second_opinion_when_the_models_agree(self):
+        same = Mock()
+        turns = [(0, 4, "A"), (4, 8, "B")]
+        self.assertIsNone(e.tell_apart([row(0, 4), row(4, 8, local="S02")], turns, 2, same))
+        self.assertIsNone(e.tell_apart([row(0, 8), row(8, 12, local="S02")], turns, 1, same))   # No voice at 8 to 12.
+        same.assert_not_called()
+
+    def test_a_known_number_of_people(self):
+        turns = {None: "AABB", .2: "AABC", .4: "ABCD"}
+        find = lambda fa=None, ahc=None: dict(segments=[(i * 10, i * 10 + 9, x) for i, x in enumerate("AAAA" if ahc and not fa else turns[fa])])
+        got = lambda n: e.heard(e.closest(find, n, 3)["segments"])
+        self.assertEqual([got(n) for n in (2, 3, 4, 7)], [2, 3, 4, 4])
+        self.assertEqual(e.heard([(0, 5, "A"), (5, 7, "B")]), 1)
+
+        rows = lambda: e.assign_speakers([row(0, 9), row(10, 19, local="S02"), row(20, 22, local="S03")], people, [])
+        people = [(0, 9, "A"), (10, 19, "B"), (20, 22, "C")]
+        self.assertEqual(len(e.name_people(rows(), dict(segments=people))), 2)               # Two seconds are too few,
+        self.assertEqual(len(e.name_people(rows(), dict(segments=people, voices=3))), 3)     # unless asked for.
+        self.assertEqual(len(e.name_people(rows(), dict(segments=people, voices=2))), 2)
+        said = [row(0, 9), row(10, 19, local="S02")]
+        one = [(0, 19, "A")]
+        self.assertEqual(len(e.tell_apart(said, one, 1, None, 2)), 2)   # The number settles it; no voices are compared.
+        self.assertIsNone(e.tell_apart(said, one, 1, None, 1))
+
 
 class RecoveryTests(unittest.TestCase):
     def test_speech_gap_spans_window_boundary_and_resume(self):
@@ -134,7 +179,7 @@ class RecoveryTests(unittest.TestCase):
         model.qwen.return_value = qwen("中间")
         with TemporaryDirectory() as folder:
             args = (Path(folder), [(0, 10), (10, 20)], diar((0, 20, "A")), [], model, Mock())
-            rows, _, _ = e.transcribe_windows(*args)
+            rows, *_ = e.transcribe_windows(*args)
             self.assertEqual(e.transcribe_windows(*args)[0], rows)
         model.qwen.assert_called_once_with(8, 12)
         self.assertEqual([s["text"] for s in sorted(rows, key=lambda s: s["start"])],
@@ -183,7 +228,7 @@ class RecoveryTests(unittest.TestCase):
         model.moss.side_effect = [RuntimeError(), moss("[0][S1]好[5]")]
         model.qwen.side_effect = RuntimeError()
         with TemporaryDirectory() as job, patch("sys.stderr", io.StringIO()):
-            rows, warnings, _ = e.transcribe_windows(
+            rows, warnings, *_ = e.transcribe_windows(
                 Path(job), [(0, 5), (5, 10)], diar((0, 10, "A")), [], model, Mock())
         self.assertEqual([s["text"] for s in rows], [e.MISSING, "好"])
         self.assertEqual(len(warnings), 1)
@@ -200,7 +245,7 @@ class ResumeTests(unittest.TestCase):
             def run(words):
                 return e.transcribe_windows(job, plan, diar((0, 30, "A")), words, model, Mock())
 
-            rows, _, stats = run([])
+            rows, _, stats, _ = run([])
             self.assertEqual(stats["resumed"], 0)
             self.assertEqual(run([])[0], rows)
             self.assertEqual(model.moss.call_count, 3)

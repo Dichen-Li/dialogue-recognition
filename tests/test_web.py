@@ -322,6 +322,109 @@ class Web(unittest.TestCase):
         head = dict(AUTH, **{"X-Filename": quote(recording), "X-Transcript": token})
         return API + "/" + self.request("POST",API,b"sound",head,201)[0]["id"]
 
+    def test_recognize_again_keeps_every_version(self):
+        path = self.upload()
+        self.wait(path)
+        folder = self.folder(path)
+        post = lambda action, body, status=200: self.request("POST", path + action, json.dumps(body).encode(), AUTH, status)
+        self.assertEqual(self.get(path)["versions"], [])
+        self.request("PUT", path + "/edits", json.dumps({"names": {"S1": "小李", "S2": "小李"}}).encode(), AUTH)
+        for wrong in ({"voices": 0}, {"voices": 21}, {"voices": "2"}, {"voices": True}, {"words": 5}, []):
+            post("/again", wrong, 400)
+        self.request("POST", path + "/again", b"{}", status=403)
+        self.assertFalse((folder / "versions").exists())
+
+        post("/again", {"voices": 3, "words": "新词"})
+        job = self.wait(path)
+        self.assertEqual((job["meta"]["voices"], job["meta"]["hotwords"]), (3, ["新词"]))
+        self.assertEqual([s["name"] for s in job["result"]["speakers"]], ["Speaker 1", "Speaker 2"])   # No old edits.
+        new, old = job["versions"]
+        self.assertEqual((new["current"], new["people"], old["current"], old["people"]), (True, 2, False, 1))
+
+        post("/version", {"id": old["id"]})
+        job = self.get(path)
+        self.assertEqual({s["name"] for s in job["result"]["speakers"]}, {"小李"})
+        self.assertEqual((job["meta"].get("voices"), job["meta"]["hotwords"]), (None, ["小张", "小王", "Apple"]))
+        self.assertEqual([(v["id"], v["current"]) for v in job["versions"]], [(new["id"], False), (old["id"], True)])
+        for wrong in ({}, {"id": old["id"]}, {"id": "../../x"}, {"id": "5"}):
+            post("/version", wrong, 404)
+        post("/version", {"id": new["id"]})
+        self.assertEqual(len(self.get(path)["result"]["speakers"]), 2)
+        self.assertFalse((folder / "edits.json").exists())
+        self.assertEqual([p.name for p in folder.glob(".version-*")], [])
+
+    def test_number_of_people_from_the_start_and_later(self):
+        post = lambda path, body, status=200: self.request("POST", path + "/voices", json.dumps(body).encode(), AUTH, status)
+        head = {**AUTH, "X-Filename": "a.m4a", "X-Voices": "2"}
+        path = API + "/" + self.request("POST", API, b"abc", head, 201)[0]["id"]
+        self.assertEqual(self.wait(path)["meta"]["voices"], 2)
+        for wrong in ("21", "-1", "x"):
+            self.request("POST", API, b"abc", {**head, "X-Voices": wrong}, 400)
+        post(path, {"voices": 2})   # Nothing new, so nothing happens.
+        self.assertEqual(self.get(path)["versions"], [])
+        post(path, {"voices": 3})
+        self.assertEqual((self.wait(path)["meta"]["voices"], len(self.get(path)["versions"])), (3, 2))
+
+        runs = lambda: (self.root / "order").read_text().split().count("wait")
+        path = self.upload("wait")
+        later = self.upload("later")
+        self.wait(path, "running")
+        post(later, {"voices": 4})
+        for number in (2, 3, None, 5):   # Each time it starts over, with no end of tries.
+            before = runs()
+            post(path, {"voices": number})
+            deadline = time.monotonic() + 5
+            while runs() == before and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual(runs(), before + 1)
+            self.assertIn(self.get(path)["progress"]["state"], ("running", "queued"))
+        (self.folder(path) / "allow").touch()
+        job = self.wait(path)
+        self.assertEqual((job["meta"]["voices"], job["versions"]), (5, []))
+        self.assertEqual(self.wait(later)["meta"]["voices"], 4)
+
+    def test_change_date(self):
+        paths = [self.upload(name) for name in ("one", "two")]
+        put = lambda path, body, status=200: self.request("PUT", path + "/edits", json.dumps(body).encode(), AUTH, status)
+        for path in paths:
+            self.wait(path)
+        put(paths[1], {"created": 1e12})
+        meta = self.get(paths[1])["meta"]
+        self.assertEqual(server.datetime.fromisoformat(meta["created"]).timestamp(), 1e9)
+        self.assertEqual([item["title"] for item in self.get(API)], ["one", "two"])
+        put(paths[0], {"created": 0, "title": "first"})
+        self.assertEqual([item["title"] for item in self.get(API)], ["two", "first"])
+        for wrong in (None, "2026", True, -1, 1e20):
+            put(paths[0], {"created": wrong}, 400)
+
+    def test_recognize_again_canceled_failed_or_imported(self):
+        post = lambda path, action, body, status=200: self.request("POST", path + action, json.dumps(body).encode(), AUTH, status)
+        for title, state in (("wait", "running"), ("error", "error")):
+            path = self.upload("x")
+            self.wait(path)
+            self.request("PUT", path + "/edits", json.dumps({"names": {"S1": "小李"}, "title": title}).encode(), AUTH)
+            before = (self.folder(path) / "result.json").read_bytes()
+            post(path, "/again", {"voices": 2})
+            job = self.wait(path, state)
+            self.assertIsNone(job["result"])
+            post(path, "/again", {}, 409)
+            if state == "running":
+                post(path, "/version", {"id": job["meta"]["again"]}, 409)
+                post(path, "/cancel", {})
+            else:
+                post(path, "/version", {"id": job["meta"]["again"]})
+            job = self.get(path)
+            self.assertEqual((job["progress"]["state"], job["versions"]), ("done", []))
+            self.assertEqual(job["result"]["speakers"][0]["name"], "小李")
+            self.assertEqual((self.folder(path) / "result.json").read_bytes(), before)
+            self.assertNotIn("again", job["meta"])
+
+        path = self.upload("gone")
+        self.wait(path)
+        next(self.folder(path).glob("source.*")).unlink()
+        post(path, "/again", {}, 409)
+        self.assertEqual(self.get(path)["progress"]["state"], "done")
+
     def test_listening_file_round_trip(self):
         path = self.upload()
         self.wait(path)
@@ -442,6 +545,11 @@ class Web(unittest.TestCase):
         self.assertEqual(go(files[1:2],overwrite=True),0)
         self.assertIn("小李",(folder/"one.srt").read_text())
         self.assertEqual((self.root/"order").read_text(),orders)
+        # With a number of speakers it was not recognized with before, it is done once more, and only once.
+        for _ in range(2):
+            self.assertEqual(go(files[1:2],overwrite=True,speakers=3),0)
+        found = self.get(API + "/" + job["id"])
+        self.assertEqual((found["meta"]["voices"],len(found["versions"])),(3,2))
         # A failing file is reported and the next one still runs.
         out = self.root.parent / "out"
         out.mkdir()

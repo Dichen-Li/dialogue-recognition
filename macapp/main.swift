@@ -279,12 +279,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
                      "trash": "trash", "pencil": "pencil", "export": "square.and.arrow.up", "info": "info.circle", "filter": "line.3.horizontal.decrease",
                      "sound": "speaker.wave.2.fill", "split": "arrow.triangle.branch", "retry": "arrow.clockwise", "words": "character.book.closed",
                      "play": "play.fill", "pause": "pause.fill", "mic": "mic.fill", "rewind": "gobackward.5", "forward": "goforward.5",
-                     "wave": "waveform", "check": "checkmark", "sidebar": "sidebar.left", "sort": "arrow.up.arrow.down"]
-        let side = 128.0
+                     "wave": "waveform", "check": "checkmark", "sidebar": "sidebar.left", "sort": "arrow.up.arrow.down",
+                     "mp4": "film", "srt": "captions.bubble", "m4a": "waveform", "docx": "w.square", "txt": "doc.plaintext", "md": "m.square", "html": "globe"]
+        let side = 128.0, formats = ["mp4", "srt", "m4a", "docx", "txt", "md", "html"]
         var css = ""
         for (name, symbol) in names.sorted(by: { $0.key < $1.key }) {
             guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: side * 0.74, weight: name == "check" ? .bold : name == "wave" ? .light : .medium)),
+                    .withSymbolConfiguration(.init(pointSize: side * 0.74, weight: name == "check" ? .bold : name == "wave" ? .light : formats.contains(name) ? .regular : .medium)),
                   let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(side), pixelsHigh: Int(side), bitsPerSample: 8, samplesPerPixel: 4,
                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
             let fit = min(1, side / max(image.size.width, image.size.height)), size = NSSize(width: image.size.width * fit, height: image.size.height * fit)
@@ -310,7 +311,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
                                replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
         guard inside(message.frameInfo.request.url), let ask = message.body as? [String: Any] else { return replyHandler(nil, "Not allowed") }
         if message.name == "files" { return saveSeveral(ask, replyHandler) }
-        if message.name == "window" { bar(ask); return replyHandler(nil, nil) }
+        if message.name == "window" {
+            switch ask["do"] as? String {
+            case "ask": question(ask, replyHandler)
+            case "menu": menu(ask, replyHandler)
+            default: bar(ask); replyHandler(nil, nil)
+            }
+            return
+        }
         switch ask["do"] as? String {
         case "start":
             if let testSound { return record(testSound, replyHandler) }
@@ -379,25 +387,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
     }
 
-    func webView(_ web: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping @MainActor () -> Void) {
-        _ = ask(message, "", ["OK"])
-        completionHandler()
-    }
-
-    func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping @MainActor (Bool) -> Void) {
-        completionHandler(ask(message, "", ["OK", "Cancel"]) == 0)
-    }
-
-    func webView(_ web: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
-                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (String?) -> Void) {
-        let field = NSTextField(string: defaultText ?? "")
-        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
-        completionHandler(ask(prompt, "", ["Save", "Cancel"], field) == 0 ? field.stringValue : nil)
-    }
-
-    func ask(_ title: String, _ detail: String, _ buttons: [String], _ field: NSTextField? = nil) -> Int {
+    /// For when the window may be gone or the app is about to quit.
+    func ask(_ title: String, _ detail: String, _ buttons: [String]) -> Int {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
@@ -405,9 +396,87 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             let button = alert.addButton(withTitle: name)
             if name == "Cancel" { button.keyEquivalent = "\u{1b}" }
         }
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
         return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    }
+
+    /// A question on a sheet of the window. Replies with true, the new text or the new date; with nothing if the answer is no.
+    func question(_ ask: [String: Any], _ reply: @escaping @MainActor (Any?, String?) -> Void) {
+        guard window.attachedSheet == nil else { return reply(nil, nil) }
+        let alert = NSAlert()
+        alert.messageText = ask["title"] as? String ?? ""
+        alert.informativeText = ask["detail"] as? String ?? ""
+        let go = alert.addButton(withTitle: ask["action"] as? String ?? "OK")
+        go.hasDestructiveAction = ask["danger"] as? Bool ?? false
+        alert.addButton(withTitle: "Cancel")
+        var field: NSTextField?, picker: NSDatePicker?
+        if let text = ask["text"] as? String {
+            let input = NSTextField(string: text)
+            input.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+            input.cell?.isScrollable = true
+            input.cell?.wraps = false
+            field = input
+        } else if let date = ask["date"] as? Double {
+            let input = NSDatePicker()
+            input.datePickerStyle = .textFieldAndStepper
+            input.datePickerElements = [.yearMonthDay, .hourMinute]
+            input.presentsCalendarOverlay = true
+            input.minDate = Date(timeIntervalSince1970: 0)
+            input.dateValue = Date(timeIntervalSince1970: date / 1000)
+            input.sizeToFit()
+            picker = input
+        }
+        alert.accessoryView = field ?? picker
+        alert.layout()
+        alert.window.initialFirstResponder = field ?? picker
+        alert.beginSheetModal(for: window) { answer in
+            self.window.makeFirstResponder(self.web)
+            guard answer == .alertFirstButtonReturn else { return reply(nil, nil) }
+            reply(field?.stringValue ?? picker.map { $0.dateValue.timeIntervalSince1970 * 1000 } ?? true, nil)
+        }
+        go.keyEquivalent = "\r"   // The system takes Return away from a red button, but everything here can be undone.
+    }
+
+    /// Says something that needs no decision, on a sheet of the window where that is possible.
+    func tell(_ title: String, _ detail: String = "", show files: [URL] = []) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "OK")
+        if !files.isEmpty { alert.addButton(withTitle: "Show in Finder") }
+        let done = { (answer: NSApplication.ModalResponse) in
+            if answer == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting(files) }
+        }
+        if window.isVisible, window.attachedSheet == nil { alert.beginSheetModal(for: window, completionHandler: done) } else { done(alert.runModal()) }
+    }
+
+    // MARK: The menu of a recording in the list
+
+    var picked: String?
+    @objc func pick(_ item: NSMenuItem) { picked = item.representedObject as? String }
+
+    func build(_ items: [Any]) -> NSMenu {
+        let menu = NSMenu()
+        for entry in items {
+            guard let entry = entry as? [String: Any] else { menu.addItem(.separator()); continue }
+            let item = NSMenuItem(title: entry["title"] as? String ?? "", action: #selector(pick), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry["id"]
+            if let symbol = entry["symbol"] as? String { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+            if let more = entry["items"] as? [Any] { item.submenu = build(more) }
+            menu.addItem(item)
+            if entry["off"] as? Bool == true { item.action = nil }
+        }
+        return menu
+    }
+
+    func menu(_ ask: [String: Any], _ reply: @escaping @MainActor (Any?, String?) -> Void) {
+        let x = (ask["x"] as? Double ?? 0) * web.pageZoom, y = (ask["y"] as? Double ?? 0) * web.pageZoom
+        let menu = build(ask["items"] as? [Any] ?? [])
+        DispatchQueue.main.async {
+            self.picked = nil
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: self.web.isFlipped ? y : self.web.bounds.height - y), in: self.web)
+            DispatchQueue.main.async { reply(self.picked, nil) }
+        }
     }
 
     // MARK: Saving files
@@ -445,23 +514,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         } catch {
             try? FileManager.default.removeItem(at: part)
             if selfTest { return finish(["error": "\(error)"]) }
-            _ = ask("Could not save", error.localizedDescription, ["OK"])
-            return
+            return tell("The file could not be saved", error.localizedDescription)
         }
         if selfTest {
             report["saved"] = url.lastPathComponent
             return finish(report)
         }
-        if ask("Saved “\(url.lastPathComponent)”", "", ["OK", "Show in Finder"]) == 1 {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
+        tell("The file was saved", "“\(url.lastPathComponent)” is in “\(url.deletingLastPathComponent().lastPathComponent)”.", show: [url])
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         let key = ObjectIdentifier(download)
         guard saved.removeValue(forKey: key) != nil else { return }   // The save panel was cancelled.
         if let part = parts.removeValue(forKey: key) { try? FileManager.default.removeItem(at: part) }
-        _ = ask("Could not save", error.localizedDescription, ["OK"])
+        tell("The file could not be saved", error.localizedDescription)
     }
 
     // MARK: Saving several recordings into one folder
@@ -501,10 +567,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         case "done":
             reply(nil, nil)
             guard let folder, !together.isEmpty, !selfTest else { return }
-            let count = together.count == 1 ? "“\(together[0].lastPathComponent)”" : "\(together.count) files"
-            if self.ask("Saved \(count) to “\(folder.lastPathComponent)”", "", ["OK", "Show in Finder"]) == 1 {
-                NSWorkspace.shared.activateFileViewerSelecting(together)
-            }
+            let one = together.count == 1
+            tell(one ? "The file was saved" : "\(together.count) files were saved",
+                 (one ? "“\(together[0].lastPathComponent)” is" : "They are") + " in “\(folder.lastPathComponent)”.", show: together)
         default: reply(nil, "Unknown request")
         }
     }
@@ -537,17 +602,27 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         send(urls)
     }
 
+    /// Asks in the page how many people speak in each file, then imports them.
     func send(_ files: [URL]) {
+        guard !files.isEmpty else { return }
+        web.callAsyncJavaScript("return await askVoices(names)", arguments: ["names": files.map(\.lastPathComponent)], in: nil, in: .page) { result in
+            guard case .success(let answer) = result else { return self.send(files, []) }
+            if let voices = answer as? [Int] { self.send(files, voices) }
+        }
+    }
+
+    func send(_ files: [URL], _ voices: [Int]) {
         guard let base, let file = files.first else { return }
         var request = URLRequest(url: base.appendingPathComponent("api/jobs"), timeoutInterval: 3600)
         request.httpMethod = "POST"
         request.setValue("transcriber", forHTTPHeaderField: "X-Requested-With")
         request.setValue(file.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics), forHTTPHeaderField: "X-Filename")
+        request.setValue(String(voices.first ?? 0), forHTTPHeaderField: "X-Voices")
         URLSession.shared.uploadTask(with: request, fromFile: file) { _, response, _ in
             DispatchQueue.main.async {
                 if (response as? HTTPURLResponse)?.statusCode == 201 { self.web.evaluateJavaScript("refresh()") }
-                else { _ = self.ask("“\(file.lastPathComponent)” was not imported", "Check that the file opens, then try again.", ["OK"]) }
-                self.send(Array(files.dropFirst()))
+                else { self.tell("“\(file.lastPathComponent)” was not imported", "Check that the file opens, then try again.") }
+                self.send(Array(files.dropFirst()), Array(voices.dropFirst()))
             }
         }.resume()
     }

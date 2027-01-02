@@ -133,7 +133,7 @@ class Jobs:
         self.pending = deque()
         self.active = self.child = self.take = None
         self.live = [sys.executable, "-m", "app.record"]
-        self.uploads = set()
+        self.uploads, self.anew = set(), set()
         self.stopping = False
         self.calls, self.last_call = 0, time.monotonic()
         with self.lock:
@@ -172,6 +172,102 @@ class Jobs:
             edits = read(job / "edits.json", {"names": {}, "segments": {}})
             self.cache[job] = [key, export.prepare(read(job / "result.json"), edits)]
         return self.cache[job][1]
+
+    # A recording can be recognized several times. The transcript in use lies in its folder as always; the others,
+    # each with its own names and edits, wait in versions/<when it was made, in nanoseconds>.
+
+    def versions(self, job):
+        """All transcripts of a recording, newest first, or nothing while there is only one."""
+        items = [dict(read(d / "about.json", {}), id=d.name, current=False)
+                 for d in (job / "versions").glob("[0-9]*") if (d / "result.json").is_file()]
+        if items and (made := signature(job / "result.json")):
+            result = self.transcript(job)
+            items.append(dict(id=str(made[1]), current=True, people=len({s["name"] for s in result["speakers"]})))
+        for item in items:
+            item["made"] = int(item["id"]) / 1e6
+        return sorted(items, key=lambda item: -int(item["id"]))
+
+    def keep(self, job, meta):
+        """Copy the transcript in use, with what belongs to it, to the versions. Returns its name there."""
+        made = (job / "result.json").stat().st_mtime_ns
+        while (job / "versions" / str(made)).exists():
+            made += 1
+        folder = job / "versions" / str(made)
+        folder.parent.mkdir(exist_ok=True)
+        temp = Path(tempfile.mkdtemp(dir=job, prefix=".version-"))
+        try:
+            for name in ("result.json", "edits.json"):
+                if (job / name).exists():
+                    shutil.copy2(job / name, temp)
+            people = len({s["name"] for s in self.transcript(job)["speakers"]})
+            atomic(temp / "about.json", dict(people=people, voices=meta.get("voices"), hotwords=meta.get("hotwords", [])))
+            temp.rename(folder)
+        finally:
+            if temp.exists():
+                shutil.rmtree(temp)
+        return folder.name
+
+    def use(self, job, name):
+        """Put an earlier transcript back, in place of the one in use or of an unfinished new one."""
+        folder = job / "versions" / name
+        if not re.fullmatch("[0-9]{1,20}", name) or not (folder / "result.json").is_file():
+            raise Problem(404, "This transcript was not found")
+        self.settled(job)
+        if job == self.active or job in self.pending:
+            raise Problem(409, "This recording is being processed")
+        meta = read(job / "meta.json")
+        if (job / "result.json").exists():
+            self.keep(job, meta)
+        # Edits belong to one transcript only, so none may ever lie beside another one.
+        (job / "edits.json").unlink(missing_ok=True)
+        os.replace(folder / "result.json", job / "result.json")
+        if (folder / "edits.json").exists():
+            os.replace(folder / "edits.json", job / "edits.json")
+        about = read(folder / "about.json", {})
+        meta.pop("again", None)
+        self.ask(meta, about.get("voices"), about.get("hotwords", []))
+        atomic(job / "meta.json", meta)
+        atomic(job / "progress.json", dict(state="done", stage="finish", percent=100, message="Complete"))
+        (job / "control.json").unlink(missing_ok=True)
+        shutil.rmtree(folder)
+
+    @staticmethod
+    def ask(meta, voices, terms):
+        meta["hotwords"] = terms
+        meta.pop("voices", None)
+        if voices:
+            meta["voices"] = voices
+
+    def again(self, job, voices, terms):
+        """Recognize a finished recording anew. What there is now stays among its versions."""
+        self.settled(job)
+        if job == self.active or job in self.pending or self.stopping:
+            raise Problem(409, "This recording is being processed")
+        if next(job.glob("source.*"), None) is None:
+            raise Problem(409, "The original file was not found, so this recording cannot be recognized again")
+        meta = read(job / "meta.json")
+        meta["again"] = self.keep(job, meta)
+        meta.pop("imported", None)   # From now on the words come from the sound, not from its subtitles.
+        self.ask(meta, voices, terms)
+        atomic(job / "meta.json", meta)
+        self.enqueue(job)
+        (job / "edits.json").unlink(missing_ok=True)
+        (job / "result.json").unlink()
+
+    def count(self, job, voices):
+        """Say how many people speak, also while the recording is being recognized or after that."""
+        self.settled(job)
+        meta = read(job / "meta.json")
+        if meta.get("voices") == voices:
+            return
+        if (job / "result.json").exists() and progress(job)["state"] == "done":
+            return self.again(job, voices, meta.get("hotwords", []))
+        self.ask(meta, voices, meta.get("hotwords", []))
+        atomic(job / "meta.json", meta)
+        if job == self.active and self.child and not meta.get("imported"):   # It began without knowing. The worker starts it once more.
+            self.anew.add(job)
+            terminate(self.child)
+            (job / "result.json").unlink(missing_ok=True)
 
     def places(self):
         """Where the user dragged each recording to. A damaged file must not hide the recordings."""
@@ -213,20 +309,20 @@ class Jobs:
                 groups.append(dict(id=meta["id"], title=meta["title"], total=total, hits=hits))
         return groups
 
-    def upload(self, stream, size, filename, terms, connection=None, token=None):
+    def upload(self, stream, size, filename, terms, connection=None, token=None, voices=None):
         with self.lock:
             if self.stopping:
                 raise Problem(503, "The app is closing")
             if connection:
                 self.uploads.add(connection)
         try:
-            return self.receive(stream, size, filename, terms, token)
+            return self.receive(stream, size, filename, terms, token, voices)
         finally:
             with self.lock:
                 self.uploads.discard(connection)
                 self.lock.notify_all()
 
-    def receive(self, stream, size, filename, terms, token):
+    def receive(self, stream, size, filename, terms, token, voices):
         filename = filename.replace("\\", "/").split("/")[-1].strip()
         if not filename or filename in (".", "..") or len(filename) > 512:
             raise Problem(400, "A file name is required")
@@ -250,7 +346,8 @@ class Jobs:
                     raise Problem(503, "The app is closing")
                 job, now = self.fresh()
                 meta = dict(id=job.name, filename=filename, title=Path(filename).stem,
-                            created=now.isoformat(timespec="milliseconds"), hotwords=terms)
+                            created=now.isoformat(timespec="milliseconds"))
+                self.ask(meta, voices, terms)
                 if token is not None or inside:
                     result, names = inside or self.imports.pop(token)
                     meta["imported"] = True
@@ -374,6 +471,9 @@ class Jobs:
             raise Problem(409, "This recording is not running")
         atomic(job / "control.json", {"state": "canceled"})
         self.lock.wait_for(lambda: self.active != job)
+        before = read(job / "meta.json").get("again")
+        if before and not (job / "result.json").exists() and (job / "versions" / before).is_dir():
+            self.use(job, before)
 
     def delete(self, job):
         self.settled(job)
@@ -434,6 +534,10 @@ class Jobs:
             code = self.child.wait()
             with self.lock:
                 self.child = None
+                if job in self.anew:
+                    self.anew.discard(job)
+                    if not self.stopping:
+                        return "anew"
                 status = progress(job)["state"]
                 if status == "canceled":
                     return False
@@ -454,9 +558,9 @@ class Jobs:
                     return
                 job = self.active = self.pending.popleft()
             try:
-                for _ in range(2):
-                    if not self.attempt(job):
-                        break
+                tries = 2
+                while tries and (more := self.attempt(job)):
+                    tries -= more != "anew"
             except Exception:
                 LOG.exception("Failed to run %s", job.name)
             finally:
@@ -480,6 +584,20 @@ def valid_text(value, limit, multiline=False):
             or (not multiline and re.search(r"[\t\r\n]", value))):
         raise Problem(400, "The text is too long or has invalid characters")
     return value.strip()
+
+
+def people(value):
+    """How many people speak, or None to find out."""
+    if value is not None and (type(value) is not int or not 1 <= value <= 20):
+        raise Problem(400, "The number of speakers must be 1 to 20")
+    return value
+
+
+def moment(value):
+    """A date from the page, in milliseconds, as it is stored."""
+    if type(value) not in (int, float) or not 0 <= value < 4e12:
+        raise Problem(400, "This is not a valid date")
+    return datetime.fromtimestamp(value / 1000).astimezone().isoformat(timespec="milliseconds")
 
 
 def apply_patch(result, edits, patch):
@@ -629,7 +747,8 @@ class Handler(BaseHTTPRequestHandler):
             name = valid_text(unquote(self.headers.get("X-Filename", ""), errors="strict"), 512)
             terms = vocabulary(unquote(self.headers.get("X-Hotwords", ""), errors="strict"))
             return self.json(jobs.upload(self.rfile, self.length(), name, terms, self.connection,
-                                         self.headers.get("X-Transcript")), 201)
+                                         self.headers.get("X-Transcript"),
+                                         people(int(self.headers.get("X-Voices") or 0) or None)), 201)
         if path == "/api/order" and method == "POST":
             names = json.loads(self.rfile.read(min(self.length(), 4 * 1024 * 1024)).decode("utf-8"))
             if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(JOB_ID, n) for n in names):
@@ -647,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(jobs.record(rate, vocabulary(words)), 201)
 
         match = re.fullmatch(rf"/api/jobs/({JOB_ID})(?:/(edits|resume|cancel|audio|source|export|package|wave"
-                             r"|take|live|stop|discard))?", path)
+                             r"|take|live|stop|discard|again|version|voices))?", path)
         if not match:
             raise Problem(404, "Not found")
         job, action = jobs.root / match[1], match[2]
@@ -659,6 +778,11 @@ class Handler(BaseHTTPRequestHandler):
             if len(payload) != length:
                 raise Problem(400, "The edit was not received completely")
             patch = json.loads(payload.decode("utf-8"))
+        if method == "POST" and action in ("again", "version", "voices"):
+            ask = json.loads(self.rfile.read(min(self.length(), 64 * 1024)).decode("utf-8"))
+            if not isinstance(ask, dict):
+                raise Problem(400, "Invalid request")
+            voices, words = people(ask.get("voices")), valid_text(ask.get("words", ""), 3000, multiline=True)
         if method == "POST" and action == "take":
             size = self.length()
             if size > 64 * 1024 * 1024:
@@ -687,6 +811,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise Problem(409, "Nothing to resume")
                 jobs.settled(job)
                 jobs.enqueue(job)
+            elif method == "POST" and action == "again":
+                if status["state"] != "done" or jobs.transcript(job) is None:
+                    raise Problem(409, "The transcription is not finished")
+                jobs.again(job, voices, vocabulary(words))
+            elif method == "POST" and action == "voices":
+                jobs.count(job, voices)
+            elif method == "POST" and action == "version":
+                jobs.use(job, str(ask.get("id", "")))
             elif method == "GET" and action == "live":
                 return self.json(jobs.taking(job).news(int(parse_qs(query).get("from", ["0"])[0])))
             elif method == "POST" and action in ("stop", "discard"):
@@ -697,10 +829,14 @@ class Handler(BaseHTTPRequestHandler):
                 file = next(job.glob("source.*")).open("rb")
             elif (method, action) in (("GET", None), ("GET", "export"), ("GET", "wave"), ("PUT", "edits"), ("POST", "package")):
                 result = jobs.transcript(job) if status["state"] == "done" else None
-                naming = method == "PUT" and isinstance(patch, dict) and patch.keys() == {"title"}
+                versions = jobs.versions(job) if result and not action else []
+                naming = method == "PUT" and isinstance(patch, dict) and patch and patch.keys() <= {"title", "created"}
                 if result is None and action and not naming:
                     raise Problem(409, "The transcription is not finished")
                 if method == "PUT":
+                    if isinstance(patch, dict) and "created" in patch:
+                        meta["created"] = moment(patch.pop("created"))
+                        atomic(job / "meta.json", meta)
                     if isinstance(patch, dict) and "title" in patch:
                         meta["title"] = valid_text(patch.pop("title"), 200) or meta["title"]
                         if meta.get("recorded"):   # No file elsewhere has to match its name.
@@ -738,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
             stem = Path(meta["filename"]).stem if fmt in ("html", "srt") else meta["title"]
             return self.send(export.render(meta, result, fmt), export.MIME[fmt],
                              **attachment(stem + "." + fmt))
-        self.json(dict(meta=meta, progress=status, result=result))
+        self.json(dict(meta=meta, progress=status, result=result, versions=versions))
 
     def dispatch(self):
         jobs = self.server.jobs

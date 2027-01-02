@@ -24,6 +24,20 @@ function iconButton(name, label, run, cls = '') {
   el.setAttribute('aria-label',label);
   return el;
 }
+/** What a recording can be saved as: the file's ending, a name and, where it is not plain, what it is for. */
+const FORMATS = [
+  ['mp4','With subtitles','One file to keep. Plays in video players such as VLC, and reopens here without transcribing again.'],
+  ['srt','Subtitles','Keep it next to the recording, with the same file name.'],
+  ['m4a','Original'],
+  ['docx','Word'],['txt','Plain text'],['md','Markdown'],
+  ['html','Web page','Search and listen in a browser, without this app. Keep it next to the recording.']
+];
+const linkFor = format => format === 'm4a' ? 'source' : 'export?format=' + format;
+/** A format's icon, name and ending. The original keeps the ending it came with. */
+const kind = ([key,name],source) => {
+  const ending = key === 'm4a' ? source : key;
+  return [icon(key),node('span','',name),...ending ? [node('span','ending','.' + ending.toLowerCase())] : []];
+};
 /** Shows a name, shortened in the middle where it does not fit: names often differ only at the end. */
 function nameIn(el, name) {
   el.classList.add('cut');
@@ -80,6 +94,20 @@ function fail(err) {
   $('error').hidden = false;
 }
 $('error').lastElementChild.onclick = () => $('error').hidden = true;
+
+// MARK: Questions, asked the way the system asks them
+
+/** Resolves to null if the answer is no; else to true, the new `text`, or the new `date` in milliseconds. */
+async function question({title,detail = '',action = 'OK',danger = false,text,date}) {
+  if (shell) return await shell.postMessage({do:'ask',title,detail,action,danger,text,date}) ?? null;
+  if (text !== undefined) return prompt(title,text);
+  if (date === undefined) return confirm([title,detail].filter(Boolean).join('\n\n')) || null;
+  const local = new Date(date - new Date(date).getTimezoneOffset() * 60000).toISOString().slice(0,16).replace('T',' ');
+  const answer = prompt(title,local);
+  return answer === null ? null : new Date(answer.trim().replace(' ','T')).getTime();
+}
+/** A long title for a question: its start and end, without broken words. */
+const shorter = title => title.length > 44 ? title.slice(0,24).replace(/\s+\S{0,9}$/,'') + ' … ' + title.slice(-18).replace(/^\S{0,9}\s+/,'') : title;
 
 // MARK: The window's bar
 
@@ -250,11 +278,13 @@ async function each(jobs, verb, stoppable, work) {
   await refresh();
 }
 $('pickStop').onclick = () => { if (bulk) { bulk.stopped = true; $('pickStop').disabled = true; } };
-const toTrash = title => 'Move “' + title + '” and its transcript to the Trash?';
+const confirmTrash = jobs => question({action:'Move to Trash',danger:true,
+  title:jobs.length === 1 ? `Move “${shorter(jobs[0].title)}” to the Trash?` : `Move ${jobs.length} recordings to the Trash?`,
+  detail:jobs.length === 1 ? 'The recording and its transcript are moved together.' : 'The recordings and their transcripts are moved together.'});
 $('pickTrash').onclick = async () => {
   const jobs = chosen();
   if (!jobs.length || bulk) return;
-  if (!confirm(jobs.length === 1 ? toTrash(jobs[0].title) : `Move ${jobs.length} recordings and their transcripts to the Trash?`)) return;
+  if (!await confirmTrash(jobs) || bulk) return;
   if (picked.has(opened())) quiet();
   await each(jobs,'Moving',false,job => api('/' + job.id,'DELETE'));
 };
@@ -267,6 +297,7 @@ $('pickSave').onclick = () => {
   $('bulkSave').textContent = files ? 'Choose folder…' : 'Save';
   offerFormats($('bulkFormats'));
   $('bulk').showModal();
+  $('bulkFormats').querySelector(':checked').focus();
 };
 $('bulkCancel').onclick = () => $('bulk').close();
 $('bulkForm').onsubmit = async e => {
@@ -380,6 +411,7 @@ function entry(job) {
     p.state === 'running' ? (p.eta_seconds != null ? spoken(p.eta_seconds) + ' left' : labels.running + ' ' + Math.floor(p.percent || 0) + '%') : labels[p.state]));
   if (p.state === 'running') el.append(meter(p.percent));
   if (!canPick(job)) el.classList.add('busy');
+  if ($('list').dataset.aimed === job.id) el.classList.add('aimed');   // Its menu is open.
   const heard = remembered(job.id);
   el.title = [job.title,job.people?.join(', '),heard > 5 && 'Listened to ' + clock(heard),p.error].filter(Boolean).join('\n');
   return el;
@@ -532,9 +564,35 @@ function holdPlace() {
 }
 new ResizeObserver(() => { if (held?.el.isConnected) scrollBox.scrollTop += held.el.getBoundingClientRect().top - held.top; }).observe($('scroll'));
 
+const offerVoices = select => select.replaceChildren(new Option('Detect automatically',''),...Array.from({length:10},(_,i) => new Option(i ? i + 1 + ' people' : '1 person',i + 1)));
+document.querySelectorAll('.voices').forEach(offerVoices);
+let asked = Promise.resolve();
+/** Asks how many people speak in each of these files. Resolves to the numbers, 0 where unknown, or to null for no import.
+    The app calls this as well, for files opened in Finder. Those with a transcript are not asked about. */
+function askVoices(names, scripted = []) {
+  const ask = () => new Promise(resolve => {
+    if (take || names.every((_,i) => scripted[i])) return resolve(names.map(() => 0));
+    const rows = names.map((name,i) => {
+      const row = node('label'), select = node('select','voices');
+      row.append(nameIn(node('span'),name),scripted[i] ? node('span','num','Has a transcript') : select);
+      offerVoices(select);
+      select.setAttribute('aria-label','People who speak in ' + name);
+      return [row,select];
+    });
+    $('incomingTitle').textContent = names.length === 1 ? 'Import recording' : `Import ${names.length} recordings`;
+    $('arrivals').replaceChildren(...rows.map(row => row[0]));
+    let answer = null;
+    $('incomingForm').onsubmit = e => { e.preventDefault(); answer = rows.map(row => Number(row[1].value)); $('incoming').close(); };
+    $('incoming').onclose = () => resolve(answer);
+    $('incoming').showModal();
+    $('incomingStart').focus();
+  });
+  return asked = asked.then(ask,ask);
+}
+$('incomingCancel').onclick = () => $('incoming').close();
 let uploading = Promise.resolve();
 const stem = name => name.replace(/\.[^.]*$/,'').normalize('NFC');
-function addFiles(files) {
+async function addFiles(files) {
   const words = $('terms').value, list = Array.from(files);
   const scripts = list.filter(f => /\.(html?|srt|vtt)$/i.test(f.name));
   const media = list.filter(f => !scripts.includes(f));
@@ -548,7 +606,10 @@ function addFiles(files) {
   if (scripts.some(s => !Array.from(pairs.values()).some(p => p === s || stem(p.name) === stem(s.name))))
     fail(media.length ? 'A transcript has no recording with the same name. Rename them to match, or drop one pair at a time.' :
       'Drop the transcript together with its recording.');
-  for (const file of media) {
+  if (!media.length) return;
+  const voices = await askVoices(media.map(file => file.name),media.map(file => pairs.has(file)));
+  if (!voices) return;
+  for (const [i,file] of media.entries()) {
     const el = node('div','entry upload');
     el.append(nameIn(node('strong'),file.name),node('span','num','Waiting to import'));
     $('uploads').append(el);
@@ -561,11 +622,11 @@ function addFiles(files) {
         if (!res.ok) throw new Error(reply.error);
         token = reply.token;
       }
-      await upload(file,words,el,token);
+      await upload(file,words,el,token,voices[i]);
     }).catch(err => { el.remove(); fail(err); });
   }
 }
-function upload(file,words,el,token) {
+function upload(file,words,el,token,voices) {
   return new Promise(resolve => {
     const bar = meter(0), label = el.querySelector('.num'), what = token ? 'Importing with its transcript ' : 'Importing ';
     const xhr = new XMLHttpRequest();
@@ -576,6 +637,7 @@ function upload(file,words,el,token) {
     xhr.setRequestHeader('X-Filename',encodeURIComponent(file.name));
     xhr.setRequestHeader('X-Hotwords',encodeURIComponent(words));
     if (token) xhr.setRequestHeader('X-Transcript',token);
+    if (voices) xhr.setRequestHeader('X-Voices',voices);
     xhr.responseType = 'json';
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) {
@@ -682,7 +744,7 @@ async function navigate() {
   $('editor').close();
   if (!audio.paused) keepPlace();
   quiet();
-  $('export').open = false;
+  $('export').open = $('again').open = false;
   setSidebar(localStorage.getItem('sidebar') !== 'off');
   try {
     if (id) {
@@ -717,9 +779,9 @@ async function navigate() {
 /** A recording without a transcript yet: what is happening to it, and what can be done. */
 function showProgress(job) {
   const p = job.progress, busy = ['running','queued'].includes(p.state), prefix = '/' + job.id;
-  const act = (text, path, cls) => button(text,async e => {
+  const act = (text, path, cls, body) => button(text,async e => {
     e.currentTarget.disabled = true;
-    try { await api(prefix + path,'POST'); }
+    try { await api(prefix + path,'POST',body); }
     catch (err) { fail(err); }
     refresh();
   },cls);
@@ -733,18 +795,20 @@ function showProgress(job) {
   $('stateBar').hidden = p.state !== 'running';
   $('stateBar').value = p.percent || 0;
   $('stateActions').replaceChildren(...(p.state === 'recording' ? [act('End recording','/stop')] : busy ? [act('Cancel','/cancel')] :
-    [act('Resume','/resume','primary'),button('Move to Trash',() => trash(job.id,job.title))]));
+    [act('Resume','/resume','primary'),...job.again ? [act('Back to the earlier transcript','/version','',{id:job.again})] : [],button('Move to Trash',() => trash(job.id,job.title))]));
 }
 async function trash(id, title) {
-  if (!confirm(toTrash(title))) return;
-  quiet();
+  if (!await confirmTrash([{title}])) return;
+  if (id === opened()) quiet();
   try { await api('/' + id,'DELETE'); }
   catch (err) { fail(err); }
   refresh();
 }
 $('trash').onclick = () => trash(opened(),$('title').dataset.name);
 document.addEventListener('keydown',e => {
-  if (picking || !['Backspace','Delete'].includes(e.key) || !document.activeElement.closest('#list')) return;
+  // With ⌘ from anywhere but a text field, without it only in the list.
+  if (picking || $('app').hidden || !['Backspace','Delete'].includes(e.key) || e.target.matches('input:not([type=range]),textarea') ||
+    document.querySelector('dialog[open]') || !e.metaKey && !document.activeElement.closest('#list')) return;
   const job = library.find(job => job.id === opened());
   if (job && canPick(job)) { e.preventDefault(); trash(job.id,job.title); }
 });
@@ -764,23 +828,15 @@ function openRecording(id, spot, job, token) {
   $('seek').max = data.duration;
   $('seek').value = 0;
   $('position').textContent = clock(0);
-  $('rate').value = '1';
   audio.src = '/api/jobs' + path + '/audio';
-  audio.playbackRate = 1;
-  const format = job.meta.filename.match(/\.([a-z0-9]{1,5})$/i)?.[1];
-  $('export').querySelector('nav').replaceChildren(...[
-    ['export?format=mp4','Recording with subtitles (MP4)','One file to keep. Plays in video players such as VLC, and reopens here without transcribing again.'],
-    ['export?format=srt','Subtitles only (SRT)','Keep it next to the recording, with the same file name.'],
-    ['source','Original recording' + (format ? ` (${format.toUpperCase()})` : '')],
-    null,
-    ['export?format=docx','Word'],['export?format=txt','Plain text'],['export?format=md','Markdown'],
-    ['export?format=html','Web page (HTML)','Search and listen in a browser, without this app. Keep it next to the recording.']
-  ].map(entry => {
-    if (!entry) return node('hr');
-    const [link,label,hint] = entry, a = node('a','',label);
+  setSpeed(1);
+  const source = job.meta.filename.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+  $('export').querySelector('nav').replaceChildren(...FORMATS.flatMap(format => {
+    const [key,,hint] = format, link = linkFor(key), a = node('a');
+    a.append(...kind(format,source));
     if (hint) {
       const info = node('span','info'), tip = node('small','',hint);
-      tip.id = 'tip-' + link.split('=')[1];
+      tip.id = 'tip-' + key;
       tip.role = 'tooltip';
       a.setAttribute('aria-describedby',tip.id);
       info.append(icon('info'),tip);
@@ -794,11 +850,13 @@ function openRecording(id, spot, job, token) {
       e.preventDefault();
       $('export').open = false;
       await saves;
-      if (link.endsWith('mp4') && !await prepared(path,token)) return;
+      if (key === 'mp4' && !await prepared(path,token)) return;
       if (token === generation) window.location.assign(a.href);
     };
-    return a;
+    return key === 'docx' ? [node('hr'),a] : [a];
   }));
+  offerVersions(job.versions);
+  known = job.meta;
   draw();
   scrollBox.scrollTop = 0;
   follow(true);
@@ -820,17 +878,122 @@ function openRecording(id, spot, job, token) {
   if (exportNext) $('export').querySelector(`[data-link="${exportNext}"]`).click();
   exportNext = '';
 }
-$('rename').onclick = async () => {
-  const title = prompt('Recording title',$('title').dataset.name)?.trim();
-  if (!title) return;
+// MARK: Recognizing again, and the transcripts there are of a recording
+
+let known;   // What the open recording was recognized with.
+const speakerCount = n => n === 1 ? '1 speaker' : n + ' speakers';
+function offerVersions(versions) {
+  const label = versions.length ? 'Recognize again, or go back to an earlier transcript' : 'Recognize again', top = $('again').firstElementChild;
+  top.title = label;
+  top.setAttribute('aria-label',label);
+  $('again').querySelector('nav').replaceChildren(button('Recognize again…',askAgain),node('hr'),...versions.map(version => {
+    const b = button('',() => { $('again').open = false; if (!version.current) switchTo('/version',{id:version.id}); });
+    b.setAttribute('role','menuitemradio');
+    b.setAttribute('aria-checked',String(version.current));
+    b.append(icon('check'),node('span','',day(version.made)),node('span','ending',speakerCount(version.people)));
+    return b;
+  }));
+}
+// With one transcript there is nothing to choose, so the button asks at once.
+$('again').firstElementChild.onclick = e => {
+  if ($('again').querySelector('nav').children.length > 2) return;
+  e.preventDefault();
+  askAgain();
+};
+function askAgain() {
+  $('again').open = false;
+  $('voices').value = known.voices || '';
+  $('redo').showModal();
+  $('voices').focus();
+}
+$('redoCancel').onclick = () => $('redo').close();
+$('redoForm').onsubmit = e => {
+  e.preventDefault();
+  $('redo').close();
+  switchTo('/again',{voices:Number($('voices').value) || null,words:[...known.hotwords || [],$('terms').value].join('\n').slice(0,3000)});
+};
+/** Leaves the transcript on screen for another one, once its last edit is saved. */
+async function switchTo(action, body) {
+  const target = path;
+  await saves;
+  try { await api(target + action,'POST',body); }
+  catch (err) { return fail(err); }
+  if (path === target) navigate();
+}
+/** Changes the title or date of any recording, open or not. */
+async function change(id, patch) {
+  const here = id === opened() && !$('reader').hidden;
   try {
-    await save({title});
-    nameIn($('title'),document.title = $('title').title = title);
+    if (here) await save(patch); else await api('/' + id + '/edits','PUT',patch);
+    if (here && id === opened()) {
+      if (patch.title) nameIn($('title'),document.title = $('title').title = patch.title);
+      if (patch.created) { created = patch.created; showFacts(); }
+    }
     refresh();
   } catch (err) { fail(err); }
+}
+async function renameJob(id, old) {
+  const title = (await question({title:'Rename recording',action:'Rename',text:old}))?.trim();
+  if (title && title !== old) change(id,{title});
+}
+async function redate(id, old) {
+  const date = await question({title:'Change date and time',detail:'The list is sorted by this date.',action:'Change',date:new Date(old).getTime()});
+  if (date !== null) change(id,{created:date});
+}
+$('rename').onclick = () => renameJob(opened(),$('title').dataset.name);
+
+// MARK: The menu of a recording in the list. In a browser, its own menu stays.
+
+const choices = {
+  again:async job => { if (job.id !== opened()) { open(job.id); await arrived(job.id); } askAgain(); },
+  rename:job => renameJob(job.id,job.title),
+  date:job => redate(job.id,job.created),
+  select:job => { if (!picking) pickMode(true); picked.add(lastPicked = job.id); showPicker(); },
+  trash:job => trash(job.id,job.title),
+  resume:job => order(job,'/resume'), cancel:job => order(job,'/cancel'),
+  saveAll:() => $('pickSave').click(), trashAll:() => $('pickTrash').click(), selectNone:() => pickMode(false)
 };
+const order = (job, path) => api('/' + job.id + path,'POST').catch(fail).then(refresh);
+/** Waits until a recording's transcript is on screen. */
+async function arrived(id) {
+  for (let i = 0; i < 100 && (loading || path !== '/' + id || $('reader').hidden); i++) await new Promise(done => setTimeout(done,50));
+}
+function menuFor(job) {
+  const item = (id,title,symbol,more) => ({id,title,symbol,...more}), state = job.progress.state;
+  if (picking && picked.has(job.id) && picked.size > 1) return [
+    item('saveAll',`Export ${picked.size} Recordings…`,'square.and.arrow.up',{off:$('pickSave').disabled}),item('selectNone','Cancel Selection','xmark'),null,
+    item('trashAll',`Move ${picked.size} Recordings to Trash`,'trash')];
+  const source = job.filename.match(/\.([a-z0-9]{1,5})$/i)?.[1];
+  return [
+    ...state === 'done' ? [item('again','Recognize Again…','arrow.clockwise')] : canPick(job) ? [item('resume','Resume','arrow.clockwise')] : [item('cancel','Cancel','xmark')],
+    item('rename','Rename…','pencil'),item('date','Change Date…','calendar'),...canPick(job) ? [null] : [],
+    ...state === 'done' ? [item('','Export','square.and.arrow.up',{items:FORMATS.map(([key,name]) => {
+      const ending = key === 'm4a' ? source : key;
+      return item('export ' + key,name.replace(/ [a-z]/g,c => c.toUpperCase()) + (ending ? ` (.${ending.toLowerCase()})` : ''),symbols[key]);
+    })})] : [],
+    ...canPick(job) ? [item('select','Select','checkmark.circle'),null,item('trash','Move to Trash','trash')] : []];
+}
+const symbols = {mp4:'film',srt:'captions.bubble',m4a:'waveform',docx:'w.square',txt:'doc.plaintext',md:'m.square',html:'globe'};
+$('list').addEventListener('contextmenu',async e => {
+  const id = e.target.closest('.entry')?.dataset.job, job = library.find(one => one.id === id);
+  if (!shell || !job) return;
+  e.preventDefault();
+  if (bulk || job.progress.state === 'recording') return;
+  $('list').dataset.aimed = id;
+  entryOf(id).classList.add('aimed');
+  const pick = await shell.postMessage({do:'menu',x:e.clientX,y:e.clientY,items:menuFor(job)});
+  delete $('list').dataset.aimed;
+  document.querySelector('.aimed')?.classList.remove('aimed');
+  if (!pick || !library.some(one => one.id === id)) return;
+  const [what,format] = pick.split(' ');
+  if (what !== 'export') return choices[what](job);
+  const link = linkFor(format);   // Saved the way the Export menu does it, which another recording has to be open for.
+  if (id === opened() && !$('reader').hidden) return $('export').querySelector(`[data-link="${link}"]`).click();
+  exportNext = link;
+  open(id);
+});
 document.addEventListener('click',e => {
-  if (!$('export').contains(e.target)) $('export').open = false;
+  for (const menu of document.querySelectorAll('.menu[open]')) if (!menu.contains(e.target)) menu.open = false;
 });
 
 async function prepared(target,token) {
@@ -892,9 +1055,10 @@ function draw() {
   const doubts = data.segments.filter(s => s.uncertain).length;
   $('amount').textContent = doubts;
   $('review').hidden = !doubts;
-  $('facts').textContent = [spoken(data.duration),people.size === 1 ? '1 speaker' : people.size + ' speakers',day(created)].join(' · ');
+  showFacts();
   drawText();
 }
+const showFacts = () => { $('facts').textContent = [spoken(data.duration),speakerCount(people.size),day(created)].join(' · '); };
 function personCard(person) {
   const card = node('div','person' + (only === person.name ? ' solo' : '')), line = node('div','line'), input = node('input');
   input.value = person.name;
@@ -1170,7 +1334,24 @@ $('seek').oninput = () => {
   audio.currentTime = Number($('seek').value);
   if (following) returnTo(audio.currentTime);
 };
-$('rate').onchange = () => { audio.playbackRate = Number($('rate').value); };
+/** A speed as shown: the sign is a separate piece, because the font draws it lower than the digits. */
+const times = value => [String(value),node('span','times','×')];
+function setSpeed(value) {
+  audio.playbackRate = value;
+  $('rate').replaceChildren(...times(value));
+  $('rate').setAttribute('aria-label',`Speed ${value}×`);
+  for (const b of speeds) b.setAttribute('aria-checked',b.value === String(value));
+}
+const speeds = [.75,1,1.25,1.5,2].map(value => {
+  const b = node('button');
+  b.append(...times(value));
+  b.role = 'menuitemradio';
+  b.value = value;
+  b.onclick = () => { setSpeed(value); $('speed').open = false; };
+  return b;
+});
+$('speed').querySelector('nav').append(...speeds);
+setSpeed(1);
 function skip(seconds) {
   sampleEnd = null;
   audio.currentTime = Math.max(0,Math.min(data.duration,audio.currentTime + seconds));
@@ -1197,7 +1378,17 @@ document.addEventListener('keydown',e => {
     focusSearch(e.shiftKey || undefined);
   }
   if ($('app').hidden || $('reader').hidden || document.querySelector('dialog[open]') || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.key === 'Escape') $('export').open = false;
+  const menu = document.querySelector('.menu[open]');
+  if (menu) {   // Arrows, Space, Return and Esc work as in the system's menus.
+    const items = [...menu.querySelectorAll('nav a,nav button')], at = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') menu.open = false;
+    else if (e.key === 'ArrowDown') items[(at + 1) % items.length].focus();
+    else if (e.key === 'ArrowUp') items[at < 1 ? items.length - 1 : at - 1].focus();
+    else if (e.code === 'Space' && at >= 0) items[at].click();
+    else return;
+    e.preventDefault();
+    return;
+  }
   if (e.target.matches('input:not([type=range]),textarea,select,[contenteditable]')) return;
   if (e.code === 'Space') {
     e.preventDefault();

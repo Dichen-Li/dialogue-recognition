@@ -309,7 +309,7 @@ async function discardRecording() {
   const t = take, before = t?.paused;
   if (!t || t.ending) return;
   await pause(true);
-  if (!confirm('Discard this recording? It is moved to the Trash.')) return before || pause(false);
+  if (!await question({title:'Discard this recording?',detail:'It is moved to the Trash.',action:'Discard',danger:true})) return before || pause(false);
   t.ending = true;   // Ends the loops, so that nothing more is sent to it.
   try { await api(t.path + '/discard','POST'); leave(t); }
   catch (err) { t.ending = false; send(t); listen(t); fail(err); }
@@ -328,26 +328,25 @@ document.addEventListener('keydown',e => {
 
 // MARK: After recording: a name and a format, while the transcript is completed
 
-function offerFormats(box) {
+function offerFormats(box, source) {
   const chosen = localStorage.getItem('format') || 'mp4';
-  box.replaceChildren(...FORMATS.map(([value,name,about]) => {
+  box.replaceChildren(...FORMATS.map(format => {
     const label = node('label','format'), radio = node('input');
     radio.type = 'radio';
     radio.name = box.id;
-    radio.value = value;
-    radio.checked = value === chosen;
-    label.append(radio,node('strong','',name),node('span','',about));
+    radio.value = format[0];
+    radio.checked = format[0] === chosen;
+    label.title = format[2] || '';
+    label.append(radio,...kind(format,source));
     return label;
   }));
 }
-const FORMATS = [['mp4','MP4','Recording with subtitles'],['m4a','M4A','Recording only'],['srt','SRT','Subtitles only'],
-  ['docx','Word','Transcript'],['txt','Text','Transcript'],['md','Markdown','Transcript'],['html','Web page','Search and listen in a browser']];
-const linkFor = format => format === 'm4a' ? 'source' : 'export?format=' + format;
 let keeping = null;
 function keep(t) {
   keeping = {path:t.path,id:t.id,title:t.title,done:false,saving:false};
   $('keepName').value = t.title;
-  offerFormats($('formats'));
+  offerFormats($('formats'),'m4a');
+  $('keepVoices').value = '';
   $('keepSave').disabled = false;
   $('keepSave').textContent = 'Save…';
   $('keepBar').value = 0;
@@ -356,10 +355,11 @@ function keep(t) {
   watch(keeping);
 }
 async function watch(k) {
-  while (keeping === k) {
+  const turn = k.turn = (k.turn || 0) + 1, current = () => keeping === k && k.turn === turn;
+  while (current()) {
     try {
       const p = (await api(k.path)).progress;
-      if (keeping !== k) return;
+      if (!current()) return;
       const over = ['error','canceled','interrupted'].includes(p.state);
       $('keepBar').value = p.percent || 0;
       $('keepState').textContent = p.state === 'done' ? 'The transcript is ready.' : over ? p.error || labels[p.state] :
@@ -391,6 +391,16 @@ async function finishSaving(k) {
   exportNext = linkFor(format);
   open(k.id);
 }
+/** The transcript is being made already; it starts over with the number of people. */
+$('keepVoices').onchange = async () => {
+  const k = keeping;
+  if (!k) return;
+  k.turn++;   // What it is told until then is about the transcript that is given up.
+  k.done = false;
+  try { await api(k.path + '/voices','POST',{voices:Number($('keepVoices').value) || null}); }
+  catch (err) { fail(err); }
+  if (keeping === k) watch(k);
+};
 $('keepForm').onsubmit = e => {
   e.preventDefault();
   if (!keeping) return;

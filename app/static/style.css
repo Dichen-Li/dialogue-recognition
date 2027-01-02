@@ -1,6 +1,6 @@
 :root {
   color-scheme:light dark;
-  --bg:#f5f5f7; --paper:#fff; --ink:#1d1d1f; --soft:#6e6e73; --faint:#86868b; --line:#e5e5ea; --hover:#efeff2;
+  --bg:#f5f5f7; --paper:#fff; --ink:#1d1d1f; --text:#424245; --soft:#6e6e73; --faint:#86868b; --line:#e5e5ea; --hover:#efeff2;
   --red:#d70015; --warn:#8a5a0a; --hit:#ffe48f; --now:#ffb357;
   /* The colours of --a to --f belong to speakers only. Red is for recording. Blue, in the system's own
      shades, is for the chosen recordings, the insertion line, the playhead and the sentence it is in. The rest is black and grey, in full colours. */
@@ -14,7 +14,7 @@
 }
 @media (prefers-color-scheme:dark) {
   :root {
-    --bg:#141415; --paper:#1c1c1e; --ink:#f5f5f7; --soft:#a1a1a6; --faint:#86868b; --line:#303033; --hover:#2a2a2d; --ring:#6e6e73; --fill:#29292c; --fill2:#3a3a3d;
+    --bg:#141415; --paper:#1c1c1e; --ink:#f5f5f7; --text:#d1d1d6; --soft:#a1a1a6; --faint:#86868b; --line:#303033; --hover:#2a2a2d; --ring:#6e6e73; --fill:#29292c; --fill2:#3a3a3d;
     --red:#ff6961; --warn:#e0b468; --hit:#6a5918; --now:#a5641c;
     --float:0 0 0 .5px #ffffff26,0 6px 18px #0007,0 16px 40px #0006;
     --rec:#ff453a; --head:#0091ff; --pick:#0059d1; --here:#385575; --a:#66cdbb; --b:#94adff; --c:#ec9ac6; --d:#e2b566; --e:#b7a4ff; --f:#74c3e6;
@@ -32,16 +32,18 @@ symbol text { font:600 8.5px -apple-system,system-ui,sans-serif; text-anchor:mid
 .solid { fill:currentColor; stroke:none }
 button,input,select,textarea,summary,a { font:inherit; color:inherit }
 button,summary,select,input[type=range],input[type=checkbox],label:has(input) { cursor:pointer }
-/* Controls are filled shapes; depth comes from tone and shadow, not from outlines. */
+/* Controls are filled shapes; depth comes from tone and shadow, not from outlines.
+   Their text is the system's: 13 points, regular. Heavier type is for titles, names and the few buttons that stand alone. */
 button,select,summary,textarea,.field { background:var(--fill); border:0; border-radius:17px }
-button,summary { display:inline-flex; align-items:center; gap:7px; height:34px; padding:0 15px; white-space:nowrap; font-weight:550; transition:background .12s,transform .12s,box-shadow .12s }
-select { height:32px; padding:0 10px }
+button,summary { display:inline-flex; align-items:center; gap:7px; height:30px; padding:0 14px; white-space:nowrap; font-size:13px; font-weight:400; transition:background .12s,transform .12s,box-shadow .12s }
+select { height:30px; padding:0 10px; font-size:13px }
 button:hover:not(:disabled),summary:hover { background:var(--fill2) }
 button:active:not(:disabled,.name,.entry,.hit,.timestamp,.warn),summary:active { transform:scale(.97) }
 button:disabled { opacity:.35; cursor:default }
+.primary,#follow,#recorder footer button { font-weight:500 }
 .primary { background:var(--ink); color:var(--paper) }
 .primary:hover:not(:disabled) { background:color-mix(in srgb,var(--ink) 84%,var(--paper)) }
-.icon { width:34px; padding:0; justify-content:center; background:transparent; color:var(--soft) }
+.icon { width:34px; height:34px; padding:0; justify-content:center; background:transparent; color:var(--soft) }
 .icon:hover:not(:disabled) { color:var(--ink) }
 .icon.small { width:26px; height:26px; border-radius:13px } .icon.small svg { width:16px; height:16px }
 :focus-visible { outline:2px solid var(--ring); outline-offset:2px }
@@ -85,9 +87,9 @@ main { position:fixed; inset:0 }
 #edge { position:absolute; top:0; right:-4px; bottom:0; width:9px; cursor:col-resize; touch-action:none; z-index:7 }
 .sizing,.sizing * { cursor:col-resize!important; transition:none!important; -webkit-user-select:none; user-select:none }
 #library .search { flex:none; width:auto; margin:2px 12px 12px }
-.top { flex:none; gap:2px; height:28px; padding:0 12px 4px 20px } .top h2 { flex:1; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 } #total { margin-left:3px; color:var(--faint); font-weight:400 }
+.top { flex:none; gap:2px; height:28px; padding:0 12px 4px 20px } .top h2 { flex:1; color:var(--soft); font-size:12.5px; font-weight:400; letter-spacing:0 } #total { margin-left:3px; color:var(--faint); font-weight:400 }
 #sortBox select { position:absolute; inset:0; width:100%; height:100%; opacity:0 }
-#pick { height:26px; padding:0 9px; font-size:12.5px; background:transparent; color:var(--soft) } #pick:hover:not(:disabled) { background:var(--fill); color:var(--ink) } .picking #pick { background:var(--fill2); color:var(--ink) }
+#pick { height:26px; padding:0 9px; background:transparent; color:var(--soft) } #pick:hover:not(:disabled) { background:var(--fill); color:var(--ink) } .picking #pick { background:var(--fill2); color:var(--ink) }
 #shelf { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:2px 10px 14px }
 .entry { position:relative; display:block; transition:none; width:100%; height:auto; padding:7px 10px 8px; margin-bottom:1px; border-radius:9px; background:none; text-align:left; font-weight:400; -webkit-user-select:none; user-select:none }
 .entry:hover { background:var(--fill)!important } .entry:focus-visible { outline-offset:-2px }
@@ -105,7 +107,7 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 .empty { padding:56px 24px; text-align:center; color:var(--soft) } #found .empty { padding:28px 12px; font-size:13px }
 
 /* Dragged to another place, as in the Mac's own lists: a small card at the pointer and a line where it will go. */
-.held { opacity:.4 }
+.held { opacity:.4 } .aimed { box-shadow:inset 0 0 0 2px var(--pick) } .aimed[aria-current] { box-shadow:inset 0 0 0 2px #fff9 }
 .insert { position:fixed; height:2px; margin-top:-1px; border-radius:1px; background:var(--head); z-index:8; pointer-events:none }
 .insert::before { content:""; position:absolute; left:-1px; top:-3px; width:4px; height:4px; border:2px solid var(--head); border-radius:50%; background:var(--bg) }
 .card { position:fixed; left:0; top:-90px; display:flex; align-items:center; gap:7px; max-width:260px; height:36px; padding:0 13px 0 9px; border-radius:10px; background:var(--paper); box-shadow:inset 0 0 0 1px var(--line); font-size:13px; font-weight:550 }
@@ -118,8 +120,8 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 .picking .tick { display:flex } .picking #list .entry { padding-left:38px } .picking .entry[aria-current]:not(.picked) { background:none!important; color:inherit } .picking .entry[aria-current]:not(.picked) .num { color:var(--soft)!important } .picking .busy { opacity:.45 }
 .picked .tick { background:#fff; box-shadow:none; color:var(--pick) }
 #library .foot { height:96px; padding:0 12px 6px; border:0 } #tools { flex:1; display:grid; grid-template-columns:1fr auto 1fr; align-items:center } #wordsButton { justify-self:start }
-#picker { flex:1; min-width:0; display:flex; align-items:center; gap:4px } #pickAll,#pickStop { height:30px; padding:0 11px; font-size:13px }
-#picked { flex:1; min-width:0; padding-left:8px; font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#picker { flex:1; min-width:0; display:flex; align-items:center; gap:4px } #pickAll,#pickStop { padding:0 11px }
+#picked { flex:1; min-width:0; padding-left:8px; font-size:13px; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #pickTrash:not(:disabled) { color:var(--red) }
 
 /* What the right side shows without a transcript */
@@ -146,7 +148,7 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 #recorder header { display:grid; align-content:center; min-height:var(--bar); padding:0 100px; text-align:center; cursor:default; -webkit-user-select:none; user-select:none }
 #recorder h1 { font-size:14px; line-height:19px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 #recorder header p { display:flex; justify-content:center; gap:5px; color:var(--soft); font-size:11.5px; line-height:15px }
-#takeState { color:var(--rec); font-weight:550 } .paused #takeState { color:var(--soft) }
+#takeState { color:var(--rec) } .paused #takeState { color:var(--soft) }
 #takeInfo:not(:empty)::before { content:"· " }
 #wave { flex:none; width:100%; height:clamp(150px,27vh,240px); margin-top:14px }
 #elapsed { font-size:44px; font-weight:300; letter-spacing:-.01em; line-height:1.2; text-align:center; margin:12px 0 14px }
@@ -162,9 +164,9 @@ progress::-webkit-progress-bar { background:var(--line) } progress::-webkit-prog
 #keepName { width:100%; height:36px; padding:0 13px; background:var(--fill); border:0; border-radius:12px } #keepName:focus { outline:none }
 fieldset { border:0; margin:16px 0 0; padding:0 } legend { padding:0; margin:0 0 6px; color:var(--soft); font-size:13px }
 .formats { background:var(--fill); border-radius:12px; overflow:hidden }
-dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:center; gap:10px; margin:0; padding:8px 12px; color:var(--ink) }
+dialog .format { display:flex; align-items:center; gap:7px; margin:0; padding:7px 12px; color:var(--text) }
 .format+.format { border-top:1px solid var(--line) } .format:hover { background:var(--fill) } .format:has(:checked) { background:var(--fill2) }
-.format input { margin:0 } .format strong { font-weight:550 } .format span { color:var(--soft) }
+.format input { margin:0 5px 0 0; outline:none } .format svg { width:16px; height:16px }
 #keepBar { margin-top:25px } #keepState { color:var(--soft); font-size:13px; margin-top:7px; min-height:20px }
 
 /* Reader */
@@ -172,28 +174,32 @@ dialog .format { display:grid; grid-template-columns:auto 84px 1fr; align-items:
 .desk { flex:1; min-width:0; display:flex; flex-direction:column; padding-top:var(--bar); container:desk/inline-size }
 #saving:not(:empty)::before { content:" · " }
 #count { color:var(--faint); font-size:12.5px; margin-right:2px }
-#export { position:relative }
-#export summary { list-style:none } #export summary::-webkit-details-marker { display:none }
-#export[open] summary { background:var(--fill); color:var(--ink) }
-#export nav { position:absolute; right:0; top:40px; width:272px; padding:6px; background:var(--paper); border-radius:14px; box-shadow:var(--float); z-index:5 }
-#export a { position:relative; display:flex; align-items:center; justify-content:space-between; text-decoration:none; padding:8px 11px; border-radius:9px; font-weight:500 }
-#export a:hover { background:var(--fill) }
-#export .info { display:flex; margin:-8px -11px -8px 0; padding:8px 11px; color:var(--faint); cursor:help } #export .info:hover { color:var(--ink) }
-#export .info svg { width:17px; height:17px }
-#export small { position:absolute; right:calc(100% + 14px); top:0; width:228px; padding:9px 12px; border-radius:9px; background:var(--ink); color:var(--paper); font-size:12.5px; font-weight:400; line-height:1.45; box-shadow:0 8px 26px #0000002b; visibility:hidden; opacity:0; transition:opacity .12s; pointer-events:none }
-#export .info:hover small,#export a:focus-visible small { visibility:visible; opacity:1 }
-@media (max-width:560px) { #export small { right:0; top:100%; z-index:1 } }
-#export hr { border:0; border-top:1px solid var(--line); margin:6px 0 }
+/* Menus with the measures of the system's own: 13-point regular text in rows of 24 points, 5 points from the edge. */
+.menu { position:relative; flex:none }
+.menu summary { list-style:none } .menu summary::-webkit-details-marker { display:none }
+.menu[open] summary { background:var(--fill)!important; color:var(--ink) }
+.menu nav { position:absolute; right:0; top:calc(100% + 6px); padding:5px; background:var(--paper); border-radius:12px; box-shadow:var(--float); z-index:5; cursor:default; -webkit-user-select:none; user-select:none }
+.menu nav :is(a,button) { position:relative; display:flex; align-items:center; gap:7px; width:100%; height:24px; padding:0 10px; border-radius:7px; background:none; color:var(--text); font-size:13px; font-weight:400; line-height:24px; text-decoration:none; white-space:nowrap; transform:none!important }
+.menu nav :is(a,button):is(:hover,:focus) { background:var(--fill); outline:none }
+.menu hr { border:0; border-top:1px solid var(--line); margin:5px 10px }
+.touch .menu nav :is(a,button) { height:36px } .touch .menu nav button::after { content:none }
+.menu nav a { min-width:196px; padding-left:8px } .menu nav a>svg { width:16px; height:16px }
+.ending { color:var(--faint); margin-left:-2px }
+.menu .info { display:flex; margin:0 -10px 0 auto; padding:5px 10px 5px 14px; color:var(--ring); cursor:help } .menu .info:hover { color:var(--text) }
+.menu .info svg { width:13px; height:13px }
+.menu small { position:absolute; right:calc(100% + 12px); top:-4px; width:216px; padding:7px 10px; border-radius:8px; background:var(--paper); color:var(--text); font-size:12px; line-height:1.4; white-space:normal; box-shadow:var(--float); visibility:hidden; opacity:0; transition:opacity .12s; pointer-events:none }
+.menu .info:hover small,.menu a:focus small { visibility:visible; opacity:1 }
+@media (max-width:560px) { .menu small { right:0; top:100%; z-index:1 } }
 .layout { display:flex; flex:1; min-height:0; position:relative; border-top:1px solid var(--line) }
 aside,#scroll { overflow-y:auto; overscroll-behavior:contain }
 aside { flex:none; width:256px; padding:20px 14px; background:var(--bg); border-right:1px solid var(--line); transition:background .28s } .side aside { background:var(--paper) }
-aside h2 { padding:0 10px 8px; color:var(--soft); font-size:12.5px; font-weight:550; letter-spacing:0 }
+aside h2 { padding:0 10px 8px; color:var(--soft); font-size:12.5px; font-weight:400; letter-spacing:0 }
 aside p { padding:14px 10px 0; color:var(--faint); font-size:12.5px }
 .person { padding:8px 10px 10px; border-radius:12px }
 .person:hover,.person:focus-within { background:var(--hover) }
 .person.solo { background:var(--paper); box-shadow:0 0 0 1px var(--line) }
 .dot { width:9px; height:9px; border-radius:50%; background:currentColor; flex:none }
-.person input { flex:1; width:0; height:28px; padding:0 6px; border:1px solid transparent; border-radius:6px; background:none; font-weight:550 }
+.person input { flex:1; width:0; height:28px; padding:0 6px; border:1px solid transparent; border-radius:6px; background:none; font-weight:500 }
 .person input:hover { border-color:var(--line) } .person input:focus { background:var(--paper); border-color:var(--ring); outline:none }
 .person input::-webkit-calendar-picker-indicator { display:none!important }
 .person-info { display:flex; align-items:center; padding-left:24px; color:var(--soft); font-size:12.5px; height:26px }
@@ -227,17 +233,22 @@ mark { background:var(--hit); color:inherit; border-radius:2px } mark.selected {
 .player .time { color:var(--soft); font-size:12.5px; min-width:56px; text-align:center }
 #position { margin-left:8px }
 .track { flex:1; min-width:80px; display:grid } .track>* { grid-area:1/1 }
+#again nav button { padding-left:30px } #again nav svg { position:absolute; left:9px; width:14px; height:14px; visibility:hidden } #again [aria-checked=true] svg { visibility:visible } #again .ending { margin-left:auto; padding-left:22px }
 #map { width:100%; height:34px; align-self:center }
 /* The playhead is a plain bar. */
 input[type=range] { -webkit-appearance:none; appearance:none; width:calc(100% + 2px); height:44px; margin:0 -1px; padding:0; border:0; background:none }
 input[type=range]::-webkit-slider-runnable-track { height:44px }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:2px; height:42px; margin-top:1px; border:0; border-radius:1px; background:var(--head) }
-/* Closed, the speed is only its number, like the buttons beside it. Its menu is the system's. */
-#rate { -webkit-appearance:none; appearance:none; flex:none; width:52px; height:34px; padding:0; border-radius:10px; background:none; text-align:center; text-align-last:center; font-size:14px; font-weight:600; font-variant-numeric:tabular-nums }
-#rate:hover { background:var(--fill) }
+/* The speed is a number like the times beside it. Its menu stands right above it, exactly as wide, with the numbers in one line;
+   the one in use has the colour of anything chosen. */
+#speed :is(summary,nav) { width:56px } #rate { justify-content:center; min-width:0; height:28px; padding:0; border-radius:8px; background:none } #rate:hover { background:var(--fill) }
+#speed nav { top:auto; bottom:calc(100% + 5px) } #speed nav button { justify-content:center; padding:0; font-size:12.5px; font-variant-numeric:tabular-nums }
+#speed :is(summary,nav button) { gap:0 } .times { font-size:1.5em; font-weight:300; line-height:0; position:relative; top:-.09em }   /* As tall as the digits, with strokes as thin. */
+#speed [aria-checked=true] { background:var(--pick)!important; color:#fff }
 dialog { width:min(540px,90%); padding:24px 26px; border:0; background:var(--paper); border-radius:20px; color:var(--ink); box-shadow:var(--float),0 24px 70px #0004 }
 dialog::backdrop { background:#0b0d1059 }
-dialog h2 { font-size:17px } #vocab label { margin:6px 0 12px } #bulk p { color:var(--soft); font-size:13px; margin-top:12px } dialog label { display:block; margin:14px 0 6px; color:var(--soft); font-size:13px }
+dialog h2 { font-size:17px } #vocab label { margin:6px 0 12px } :is(#bulk,#redo,#incoming) p { color:var(--soft); font-size:13px; margin-top:12px } dialog label { display:block; margin:14px 0 6px; color:var(--soft); font-size:13px }
+#arrivals { max-height:min(300px,40vh); overflow:auto; margin-top:14px } #arrivals label { display:flex; align-items:center; gap:14px; margin:0; padding:5px 0; color:var(--ink) } #arrivals .cut { flex:1; min-width:0 } #arrivals .num { flex:none }
 dialog textarea { font-size:15px; line-height:1.7 } dialog select { max-width:100% } dialog .line { justify-content:flex-end; margin-top:16px }
 #editError { color:var(--red) } #editError:not(:empty) { margin-top:10px }
 @container desk (max-width:1000px) {

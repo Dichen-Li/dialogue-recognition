@@ -166,20 +166,79 @@ def decode(source, progress):
     return sf.info(wav).frames / RATE
 
 
-def diarize(wav, progress):
+def listener(mode):
     import speakrs
 
+    return speakrs.Pipeline.from_prepared(speakrs.prepare(mode, model_dir=MODELS / "speakrs"))
+
+
+# The speaker model takes no number of people, but these settings find more or fewer of them, step by step.
+MORE = dict(fa=.2), dict(fa=.4), dict(fa=.4, ahc=.4)
+FEWER = dict(ahc=.7), dict(ahc=.8), dict(ahc=.9), dict(ahc=1.), dict(ahc=1.1)
+
+
+def tuned(mode, ahc=None, fa=None):
+    from speakrs import AhcConfig, ClusteringConfig, PipelineConfig, VbxConfig
+
+    usual = PipelineConfig.for_mode(mode).clustering
+    return PipelineConfig(clustering=ClusteringConfig(
+        ahc=AhcConfig(ahc or usual.ahc.threshold),
+        vbx=VbxConfig(fa=fa or usual.vbx.fa, fb=usual.vbx.fb, init_smoothing=usual.vbx.init_smoothing),
+        speaker_keep_threshold=usual.speaker_keep_threshold))
+
+
+def heard(turns, least=3):
+    """How many people speak for at least this many seconds."""
+    seconds = Counter()
+    for a, b, speaker in turns:
+        seconds[speaker] += b - a
+    return sum(s >= least for s in seconds.values())
+
+
+def closest(find, voices, least):
+    """find(**settings) gives turns. Returns those with `voices` people, or else with as near as possible, rather more."""
+    best = find()
+    count = heard(best["segments"], least)
+    if voices == 1 or count == voices:
+        return best
+    for settings in MORE if count < voices else FEWER:
+        found = find(**settings)
+        now = heard(found["segments"], least)
+        if now == voices:
+            return found
+        if (abs(now - voices), now < voices) < (abs(count - voices), count < voices):
+            best, count = found, now
+    return best
+
+
+def diarize(wav, progress, voices=None):
     for mode in ("coreml", "cpu"):
         try:
-            prepared = speakrs.prepare(mode, model_dir=MODELS / "speakrs")
-            result = speakrs.Pipeline.from_prepared(prepared).diarize_file(str(wav))
-            return {name: sorted((s.start, s.end, s.speaker) for s in getattr(result, name))
-                    for name in ("segments", "exclusive_segments")} | {"mode": mode}
+            model = listener(mode)
+
+            def find(**settings):
+                options = dict(pipeline_config=tuned(mode, **settings)) if settings else {}
+                result = model.diarize_file(str(wav), **options)
+                return {name: sorted((s.start, s.end, s.speaker) for s in getattr(result, name))
+                        for name in ("segments", "exclusive_segments")} | {"mode": mode}
+
+            if not voices:
+                return find()
+            found = closest(find, voices, enough(sf.info(wav).duration))
+            if voices == 1:
+                for name in ("segments", "exclusive_segments"):
+                    found[name] = [(a, b, "ONE") for a, b, _ in found[name]]
+            return found | {"voices": voices}
         except Exception:
             traceback.print_exc()
             if mode == "cpu":
                 raise JobError("Could not identify speakers. Check the local models and free memory, then try again.")
             progress("diarize", 5, "Identifying speakers on the CPU")
+
+
+def enough(duration):
+    """Somebody asked for by number may say less in a short recording."""
+    return 1 if duration <= 320 else 3
 
 
 def read_audio(audio, start, end):
@@ -358,7 +417,43 @@ def assign_speakers(rows, turns, exclusive):
     return result
 
 
-def finalize(rows, turns):
+def tell_apart(rows, turns, shown, same_voice, voices=None):
+    """Name the people by the transcription model's own labels if it heard more of them than are `shown`.
+
+    In a short recording the speaker model often takes quick replies and people talking at once for one person.
+    The transcription model hears those, but sometimes splits one person in two, so the voices are compared too.
+    Returns a name for each label, or None to keep the speaker model's answer. `voices`: the number of people, if known.
+    """
+    said = Counter()
+    for row in rows:
+        if row["local"]:
+            silent = sum(b - a for a, b in uncovered(row["start"], row["end"], turns))
+            said[row["local"]] += row["end"] - row["start"] - silent
+    labels = [label for label, seconds in said.most_common() if seconds >= 1]
+    if voices and voices > 1 and len(labels) == voices:
+        return {label: label for label in labels}
+    if len(labels) <= shown or shown == voices:
+        return None
+    if len(labels) == heard(turns, 1):
+        return {label: label for label in labels}   # Both models heard this many people.
+    alone = {}
+    for label in labels:
+        others = sorted((r["start"], r["end"]) for r in rows if r["local"] != label)
+        alone[label] = [(a, b) for r in rows if r["local"] == label
+                        for a, b in uncovered(r["start"], r["end"], others) if b - a >= .3]
+    names = {}
+    for label in labels:
+        for known in dict.fromkeys(names.values()):
+            if not (alone[known] and alone[label]) or same_voice(alone[known], alone[label]):
+                names[label] = known
+                break
+        else:
+            names[label] = label
+    return names if len(set(names.values())) > shown else None
+
+
+def finalize(rows, turns, least=3, most=None):
+    """`most`: keep only this many people, those who speak longest."""
     rows.sort(key=lambda s: s["start"])
     totals, assigned = Counter(), Counter()
     for a, b, speaker in turns:
@@ -366,9 +461,10 @@ def finalize(rows, turns):
     for row in rows:
         assigned[row["speaker"]] += row["end"] - row["start"]
     # Drop brief detections and labels that survived only on a stray fragment.
-    keep = {sp for sp in totals if totals[sp] >= 3 and assigned[sp] >= 3}
+    keep = {sp for sp in totals if totals[sp] >= least and assigned[sp] >= least}
     if not keep:
-        keep = {sp for sp in totals if totals[sp] >= 3}
+        keep = {sp for sp in totals if totals[sp] >= least}
+    keep = set(sorted(keep, key=lambda sp: -totals[sp])[:most])
     substantial = [t for t in turns if t[2] in keep]
     names, seconds = {}, Counter()
     for i, row in enumerate(rows):
@@ -383,12 +479,18 @@ def finalize(rows, turns):
     return [{"id": name, "seconds": round(sec, 3)} for name, sec in seconds.items()]
 
 
+def name_people(rows, diar, people=None):
+    """`people`: turns by the transcription model's labels, if it knew better."""
+    voices = diar.get("voices")
+    return finalize(rows, people or diar["segments"], 1 if people or voices else 3, voices)
+
+
 class Transcriber:
     """Model imports and weight allocation happen only on a cache miss."""
 
     def __init__(self, audio):
         self.audio = audio
-        self.moss_model = self.qwen_model = None
+        self.moss_model = self.qwen_model = self.listener = None
 
     def moss(self, start, end, hotwords):
         from mlx_audio.stt.models.moss_transcribe_diarize.moss_transcribe_diarize import DEFAULT_PROMPT
@@ -410,17 +512,35 @@ class Transcriber:
         return self.qwen_model.transcribe((read_audio(self.audio, start, end), RATE),
                                           return_chunks=True)
 
+    def same_voice(self, mode, one, other):
+        """Play 20 s of each to the speaker model, one after the other, and see if it hears a change."""
+        if self.listener is None:
+            self.listener = listener(mode)
+        blocks = []
+        for spans in (one, other):
+            sound = np.concatenate([read_audio(self.audio, a, b) for a, b in spans])
+            blocks.append(np.resize(sound, 20 * RATE))
+        result = self.listener.diarize_samples(np.concatenate([blocks[0], np.zeros(RATE // 2, np.float32), blocks[1]]))
+        parts = Counter(), Counter()
+        for s in result.exclusive_segments:
+            parts[0][s.speaker] += max(0, min(s.end, 20) - s.start)
+            parts[1][s.speaker] += max(0, s.end - max(s.start, 20.5))
+        first, second = (part.most_common(1)[0] if part else (None, 0) for part in parts)
+        return not (first[1] and second[1]) or first[0] == second[0]
+
     def clear(self):
         import mlx.core as mx
         mx.clear_cache()
 
 
-def transcribe_window(start, end, diar, hotwords, model, pending=None):
+def transcribe_window(start, end, diar, hotwords, model, pending=None, whole=False):
+    """`whole`: this is all of the recording, so one set of labels from the transcription model covers it."""
     check_from = start if pending is None else pending
     turns = [t for t in diar["segments"] if distance(check_from, end, t) <= 1]
     exclusive = [t for t in diar["exclusive_segments"] if t[0] < end and t[1] > check_from]
     stats = dict(retries=0, fallbacks=0)
     warnings = []
+    people = None   # Turns by the transcription model's labels, when it knows better who spoke.
 
     def recover(a, b):
         stats["fallbacks"] += 1
@@ -452,13 +572,14 @@ def transcribe_window(start, end, diar, hotwords, model, pending=None):
                 warnings.append(dict(start=x, end=y, message=message))
                 text = MISSING
             recovered.append(dict(start=x, end=y, text=text, uncertain=True))
-        return assign_speakers(recovered, turns, exclusive) + salvaged
+        return assign_speakers(recovered, people or turns, people or exclusive) + salvaged
 
     # Track attempted ranges as well as text. A short empty Qwen response must
     # not cause another attempt when checking coverage after joining halves.
     attempted = []
 
     def recognize(a, b):
+        nonlocal people
         try:
             result = model.moss(a, b, hotwords)
             rows = parse_moss(result.text, b - a)
@@ -466,7 +587,19 @@ def transcribe_window(start, end, diar, hotwords, model, pending=None):
                 for row in rows:
                     row["start"] = min(b, a + row["start"])
                     row["end"] = min(b, a + row["end"])
-                return assign_speakers(rows, turns, exclusive)
+                assigned = assign_speakers(rows, turns, exclusive)
+                names = None
+                if whole and (a, b) == (start, end):
+                    try:
+                        names = tell_apart(rows, turns, len(name_people([r.copy() for r in assigned], diar)),
+                                           lambda *spans: model.same_voice(diar["mode"], *spans), diar.get("voices"))
+                    except Exception:   # The words are fine, so keep them with the first answer.
+                        traceback.print_exc()
+                if not names:
+                    return assigned
+                rows = [dict(r, speaker=names.get(r.pop("local"))) for r in rows]
+                people = [(r["start"], r["end"], r["speaker"]) for r in rows if r["speaker"]]
+                return rows
         except Exception:
             traceback.print_exc()
         if b - a > 80:
@@ -489,25 +622,25 @@ def transcribe_window(start, end, diar, hotwords, model, pending=None):
             tail = a
     if empty and not gaps:
         rows.extend(recover(start, end))
-    return dict(segments=rows, warnings=warnings, tail=tail, **stats)
+    return dict(segments=rows, warnings=warnings, tail=tail, people=people, **stats)
 
 
 def transcribe_windows(job, plan, diar, hotwords, model, progress, source_key=None):
     folder = job / "windows"
     folder.mkdir(exist_ok=True)
-    key = digest([1, source_key, hotwords, plan, diar])
+    key = digest([2, source_key, hotwords, plan, diar])
     stats = dict(retries=0, fallbacks=0, resumed=0, windows=len(plan))
     rows, warnings = [], []
     duration = plan[-1][1]
     measured = elapsed = 0.
-    pending = None
+    pending = people = None
     for i, (a, b) in enumerate(plan):
         eta = (duration - a) * elapsed / measured if measured else None
         progress("transcribe", 20 + 79 * a / duration, f"Transcribing part {i+1} of {len(plan)}", eta)
         then = time.monotonic()
         part, reused = checkpoint(folder / f"{i:04}.json", [key, i, pending],
-                                  lambda: transcribe_window(a, b, diar, hotwords, model, pending))
-        pending = part["tail"]
+                                  lambda: transcribe_window(a, b, diar, hotwords, model, pending, len(plan) == 1))
+        pending, people = part["tail"], part["people"]
         if reused:
             stats["resumed"] += 1
         else:
@@ -521,7 +654,7 @@ def transcribe_windows(job, plan, diar, hotwords, model, progress, source_key=No
         warnings.extend(part["warnings"])
         for name in ("retries", "fallbacks"):
             stats[name] += part[name]
-    return rows, warnings, stats
+    return rows, warnings, stats, people
 
 
 def run(job):
@@ -563,21 +696,24 @@ def run(job):
 
         estimate = max(1, round(duration * 11 / 600))
         progress("diarize", 5, f"Identifying speakers, about {estimate} s")
-        diar, _ = checkpoint(job / "diar.json", [1, source_key],
-                             lambda: diarize(wav, progress))
+        voices = meta.get("voices")
+        diar, _ = checkpoint(job / "diar.json", [1, source_key, voices] if voices else [1, source_key],
+                             lambda: diarize(wav, progress, voices))
         gc.collect()
         diarized = time.monotonic()
 
         progress("transcribe", 20, "Planning the transcription")
         with sf.SoundFile(wav) as audio:
             plan = plan_windows(duration, diar["segments"], audio)
-            rows, warnings, stats = transcribe_windows(
+            rows, warnings, stats, people = transcribe_windows(
                 job, plan, diar, hotwords, Transcriber(audio), progress, source_key)
         if (job / "decode-recovered").exists():
             warnings.append(dict(start=0, end=duration, message="Part of the original file is damaged and was skipped. Check the total length."))
         transcribed = time.monotonic()
         progress("finish", 99, "Finishing up")
-        speakers = finalize(rows, diar["segments"])
+        speakers = name_people(rows, diar, people)
+        if voices and len(speakers) < voices:
+            warnings.append(dict(start=0, end=duration, message=f"Only {len(speakers)} of {voices} speakers could be told apart."))
         stats["diarization_mode"] = diar["mode"]
         stats["peak_memory_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if "mlx.core" in sys.modules:
